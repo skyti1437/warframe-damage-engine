@@ -105,6 +105,25 @@ struct Group {
     next_embed: Option<f64>,
 }
 
+#[derive(Clone, Copy)]
+pub enum EventKind {
+    Deploy,
+    Merge { added: f64 },
+    Embed,
+    Explosion { trigger: &'static str },
+    Children { count: i64 },
+    Child,
+}
+
+#[derive(Clone)]
+pub struct Event {
+    pub time: f64,
+    pub kind: EventKind,
+    pub group: usize,
+    pub stacks: f64,
+    pub generation: i64,
+}
+
 #[derive(Clone)]
 pub struct Projectiles {
     pub state: State,
@@ -117,12 +136,21 @@ pub struct Projectiles {
     pub explosions: i64,
     pub singularities: i64,
     pub child_projectiles: i64,
+    pub unmodeled_remainder: f64,
+    pub events: Option<Vec<Event>>,
 }
 
 impl Projectiles {
     pub fn new(state: State) -> Self {
         Projectiles { state, groups: Vec::new(), active: None, shots: 0, children_alive: Vec::new(), deployed: 0.0, merged: 0.0,
-                      explosions: 0, singularities: 0, child_projectiles: 0 }
+                      explosions: 0, singularities: 0, child_projectiles: 0, unmodeled_remainder: 0.0, events: None }
+    }
+
+    fn record(&mut self, time: f64, id: usize, kind: EventKind) {
+        if let Some(events) = &mut self.events {
+            let group = &self.groups[id];
+            events.push(Event { time, kind, group: id + 1, stacks: group.stacks, generation: group.generation });
+        }
     }
 
     fn schedule(&self, out: &mut Vec<Action>, time: f64, action: u8, id: usize) {
@@ -145,15 +173,14 @@ impl Projectiles {
         let id = self.groups.len() - 1;
         let expires = self.groups[id].expires;
         self.schedule(out, expires, ACT_EXPLODE, id);
+        self.record(time, id, EventKind::Deploy);
         if profile.kind == STUG {
             self.hit(out, id, EMBED, stacks, None);
+            self.record(time, id, EventKind::Embed);
             let next = time + profile.embed_interval;
             self.groups[id].next_embed = Some(next);
             self.schedule(out, next, ACT_EMBED, id);
-            // 命中时引爆，也包括落地即满层的蓄力凝胶。
-            if stacks >= profile.max_stack {
-                self.explode(out, time, id);
-            }
+            // 原生出生预叠只写层数，满层回调仅在后续有效合并时执行。
         }
         id
     }
@@ -168,6 +195,7 @@ impl Projectiles {
         self.groups[id].stacks = stacks;
         let added = stacks - previous;
         self.merged += added * self.groups[id].weight;
+        self.record(time, id, EventKind::Merge { added });
         if (profile.kind == SIMULOR || profile.kind == MQ) && added > 0.0 {
             let (low, high) = (profile.merge_low, profile.merge_high);
             let native = profile.merge_native;
@@ -194,7 +222,7 @@ impl Projectiles {
             }
         }
         if profile.kind == STUG && self.groups[id].stacks >= profile.max_stack {
-            self.explode(out, time, id);
+            self.explode(out, time, id, "merge");
         }
     }
 
@@ -206,21 +234,20 @@ impl Projectiles {
         self.shots += 1;
         let isolated = self.state.isolated;
         if profile.kind == STUG && !isolated {
-            let mut remaining = quantity * profile.initial_stack;
-            while remaining > 1e-9 {
-                let amount = profile.max_stack.min(remaining);
-                remaining -= amount;
-                let current = self.active.filter(|&id| {
-                    let g = &self.groups[id];
-                    g.alive && g.generation == generation && g.profile.kind == STUG
-                        && g.profile.embed_seconds == profile.embed_seconds && g.profile.max_stack == profile.max_stack
-                });
-                if let Some(id) = current {
-                    self.merge(out, time, id, amount);
-                } else {
-                    let id = self.create(out, time, profile, parts, generation, amount, 1.0);
-                    self.active = self.groups[id].alive.then_some(id);
-                }
+            let initial = quantity * profile.initial_stack;
+            let amount = profile.max_stack.min(initial);
+            if amount <= 1e-9 { return 0.0; }
+            // 当前证据只绑定本次主胶团。超出原生单胶团上限的余量留作诊断。
+            self.unmodeled_remainder += (initial - amount).max(0.0);
+            let current = self.active.filter(|&id| {
+                let g = &self.groups[id];
+                g.alive && g.generation == generation && g.profile.kind == STUG
+                    && g.profile.embed_seconds == profile.embed_seconds && g.profile.max_stack == profile.max_stack
+            });
+            if let Some(id) = current {
+                self.merge(out, time, id, amount);
+            } else {
+                self.active = Some(self.create(out, time, profile, parts, generation, amount, 1.0));
             }
             return 0.0;
         }
@@ -259,13 +286,14 @@ impl Projectiles {
         0.0
     }
 
-    fn explode(&mut self, out: &mut Vec<Action>, time: f64, id: usize) {
+    fn explode(&mut self, out: &mut Vec<Action>, time: f64, id: usize, trigger: &'static str) {
         if !self.groups[id].alive {
             return;
         }
         self.groups[id].alive = false;
         self.explosions += 1;
         let stacks = self.groups[id].stacks;
+        self.record(time, id, EventKind::Explosion { trigger });
         self.hit(out, id, EXPLOSION, stacks, None);
         let profile = self.groups[id].profile.clone();
         let generation = self.groups[id].generation;
@@ -277,17 +305,20 @@ impl Projectiles {
             let count = if limit > 1.0 { profile.child_min.max((limit * stacks / profile.max_stack).floor()) } else { limit.trunc() };
             if count != 0.0 { self.children_alive.push((time + lifetime, count)); }
             self.child_projectiles += count as i64;
+            self.record(time, id, EventKind::Children { count: count as i64 });
             let hits = count.min(self.state.child_hits.trunc());
-            let bounces = profile.child_bounces.min(self.state.bounce_hits.trunc());
-            let interval = self.state.bounce_delay;
-            let mut n = 0.0;
-            while n < bounces {
-                if (n + 1.0) * interval < lifetime {
-                    out.push(Action::Child { time: time + (n + 1.0) * interval, group: id, multiplier: 1.0, hits, generation });
+            if hits > 0.0 {
+                let bounces = profile.child_bounces.min(self.state.bounce_hits.trunc());
+                let interval = self.state.bounce_delay;
+                let mut n = 0.0;
+                while n < bounces {
+                    if (n + 1.0) * interval < lifetime {
+                        out.push(Action::Child { time: time + (n + 1.0) * interval, group: id, multiplier: 1.0, hits, generation });
+                    }
+                    n += 1.0;
                 }
-                n += 1.0;
+                out.push(Action::Child { time: time + lifetime, group: id, multiplier: profile.child_death_multiplier, hits, generation });
             }
-            out.push(Action::Child { time: time + lifetime, group: id, multiplier: profile.child_death_multiplier, hits, generation });
         }
         if profile.kind == MQ && self.state.mq_augment && self.groups[id].parts.orb_radial.is_some() {
             self.hit(out, id, ORB_RADIAL, 1.0, None);
@@ -303,10 +334,12 @@ impl Projectiles {
             return;
         }
         match action {
-            ACT_EXPLODE | ACT_MANUAL => self.explode(out, time, id),
+            ACT_EXPLODE => self.explode(out, time, id, "timer"),
+            ACT_MANUAL => self.explode(out, time, id, "manual"),
             ACT_EMBED if time < self.groups[id].expires => {
                 let stacks = self.groups[id].stacks;
                 self.hit(out, id, EMBED, stacks, None);
+                self.record(time, id, EventKind::Embed);
                 let next = time + self.groups[id].profile.embed_interval;
                 self.groups[id].next_embed = Some(next);
                 self.schedule(out, next, ACT_EMBED, id);
@@ -321,13 +354,14 @@ impl Projectiles {
     }
 
     /// 处理子弹体事件。
-    pub fn child(&mut self, out: &mut Vec<Action>, id: usize, multiplier: f64, hits: f64) {
+    pub fn child(&mut self, out: &mut Vec<Action>, time: f64, id: usize, multiplier: f64, hits: f64) {
         if id >= self.groups.len() {
             return;
         }
         if hits != 0.0 {
             let weight = hits * self.groups[id].weight;
             self.hit(out, id, CHILD, multiplier, Some(weight));
+            self.record(time, id, EventKind::Child);
         }
     }
 }

@@ -415,6 +415,8 @@ pub struct ModdedFields {
     pub transform_time_scale: Num,
     pub area_direct: bool,
     pub stack_native_fraction: f64,
+    /// 原生伤害占含平铺基伤的比例，用于只有原生部分按胶团层数扩张的部件。
+    pub native_base_fraction: f64,
     pub stackable_hit_event: bool,
     pub dot_base_damage: f64,
     pub dot_elemental_multipliers: Vec<(&'static str, f64)>,
@@ -1151,6 +1153,7 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
             transform_time_scale,
             area_direct,
             stack_native_fraction,
+            native_base_fraction: if base_total > 0.0 { raw_base_total / base_total } else { 1.0 },
             stackable_hit_event,
             dot_base_damage,
             dot_elemental_multipliers,

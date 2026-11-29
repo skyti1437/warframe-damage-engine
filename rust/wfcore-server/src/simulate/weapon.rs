@@ -463,7 +463,7 @@ struct ModeCache {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum ReplayPart { Radial(usize), Field, Terminal }
+pub(super) enum ReplayPart { Radial(usize), Field, Terminal, StugEmbed, StugExplosion, StugChild }
 
 #[derive(Clone)]
 pub(super) struct Weapon<'a> {

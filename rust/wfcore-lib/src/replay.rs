@@ -3829,7 +3829,7 @@ impl Replay<'_> {
                 Kind::StackChild(group, multiplier, hits) => {
                     let mut out = Vec::new();
                     if let Some(p) = self.projectiles.as_mut() {
-                        p.child(&mut out, group, multiplier, hits);
+                        p.child(&mut out, t, group, multiplier, hits);
                     }
                     self.apply_stack_actions(out, t)?;
                 }
@@ -4455,7 +4455,9 @@ impl Replay<'_> {
                         }
                     } else if let Some((profile, parts)) = stack.clone() {
                         if self.projectiles.is_none() {
-                            self.projectiles = Some(Projectiles::new(self.projectile_state.clone()));
+                            let mut projectiles = Projectiles::new(self.projectile_state.clone());
+                            if self.timeline.is_some() { projectiles.events = Some(Vec::new()); }
+                            self.projectiles = Some(projectiles);
                         }
                         let mut out = Vec::new();
                         let multishot = self.stats[active].multishot;
@@ -5398,6 +5400,8 @@ pub struct TrajectoryDetails {
     pub transforms: i64,
     pub life_curve: Option<LifeCurve>,
     pub projectiles: Option<(f64, f64, i64, i64, i64)>,
+    pub projectile_events: Vec<stackable::Event>,
+    pub unmodeled_projectile_remainder: f64,
     pub mines: (i64, f64, f64, i64),
     pub field_duration: (i64, bool),
     pub enervate: Option<(Vec<(i64, i64, f64)>, f64, f64, f64)>,
@@ -5465,7 +5469,9 @@ fn run_trajectory(input: TrajectoryInput, provider: &dyn ReplayProvider, step: O
             encumber_expected: replay.encumber_expected,
             transforms: replay.transforms,
             life_curve: replay.life_curve,
-            projectiles: replay.projectiles.map(|p| (p.deployed, p.merged, p.explosions, p.singularities, p.child_projectiles)),
+            projectiles: replay.projectiles.as_ref().map(|p| (p.deployed, p.merged, p.explosions, p.singularities, p.child_projectiles)),
+            unmodeled_projectile_remainder: replay.projectiles.as_ref().map_or(0.0, |p| p.unmodeled_remainder),
+            projectile_events: replay.projectiles.and_then(|p| p.events).unwrap_or_default(),
             mines: (replay.detonations, pending, replay.waiting_mines, replay.mine_overflows),
             field_duration: (replay.field_duration_used, replay.field_duration_ready),
             enervate_sample: replay.enervate.as_ref().map(Enervate::sample),

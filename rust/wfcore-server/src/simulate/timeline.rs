@@ -5,7 +5,7 @@ use super::{
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
 use wfcore_lib::{
-    fx::FxHashMap, mods::ModdedFields, pymath::psum,
+    fx::FxHashMap, mods::ModdedFields, pymath::psum, stackable,
     replay::{self, BurstSpec, CycleSpec, ObjectId, ReplayError, ReplayProvider, ReplayResult,
         ResolveInput, StackKey, StackValue, Stats, StatsLinks, TrajectoryInput, Types, ViewContext},
 };
@@ -25,6 +25,9 @@ struct Packet {
     shiver_scale: f64,
     additional: Vec<ObjectId>,
     lingering: Option<(ObjectId, f64, f64)>,
+    stug: Option<stackable::Profile>,
+    stackable_parts: Vec<(String, ObjectId)>,
+    requires_full_ammo: bool,
 }
 
 impl Packet {
@@ -32,7 +35,7 @@ impl Packet {
         Self { fields, radial: false, victim_crit: false, delayed_event: false,
             head_only: false, body_only: false, persist_after_kill: false, impact_delay: 0.0,
             charge_before_fire: false, native_cooldown: 0.0, contact_shiver: false, shiver_scale: 1.0,
-            additional: Vec::new(), lingering: None }
+            additional: Vec::new(), lingering: None, stug: None, stackable_parts: Vec::new(), requires_full_ammo: false }
     }
 }
 
@@ -93,8 +96,24 @@ impl Provider<'_> {
         let mut packet = Packet::new(self.weapon.reduce_mode(index, &effects, false, count, heavy, &[])?);
         packet.charge_before_fire = truth(&profile["charge"]["beforeFire"]);
         packet.native_cooldown = num(&mode["nativeFireCooldownSeconds"]);
+        let stug = &profile["stackable"];
+        if stug["kind"] == "stug" {
+            let config = stug_profile(stug, packet.fields.magazine)?;
+            for (name, kind) in [("embed", ReplayPart::StugEmbed), ("explosion", ReplayPart::StugExplosion),
+                ("child", ReplayPart::StugChild)] {
+                if stug[name].is_object() {
+                    let part = self.part(index, mode, &effects, &stug[name], kind, count)?;
+                    packet.stackable_parts.push((name.into(), views.push(part)));
+                }
+            }
+            if truth(&stug["chargedStacks"]) {
+                packet.fields.ammo_cost *= config.initial_stack;
+                packet.requires_full_ammo = true;
+            }
+            packet.stug = Some(config);
+        }
         let mut radials = Vec::new();
-        if !truth(&profile["pureRadial"]) {
+        if packet.stug.is_none() && !truth(&profile["pureRadial"]) {
             for (ordinal, part) in rows(&profile["radials"]).iter().chain(profile.get("radial").filter(|p| p.is_object())).enumerate() {
                 if num(&part["armingDistance"]) > self.weapon.req.scenario.distance.unwrap_or(f64::INFINITY) {
                     continue;
@@ -103,7 +122,7 @@ impl Provider<'_> {
                 radials.push(views.push(part));
             }
         }
-        if let Some(part) = profile.get("lingering").filter(|v| v.is_object()) {
+        if let Some(part) = profile.get("lingering").filter(|v| packet.stug.is_none() && v.is_object()) {
             let field = self.part(index, mode, &effects, part, ReplayPart::Field, count)?;
             packet.lingering = Some((views.push(field), num(&part["tick_rate"]), num(&part["duration_seconds"])));
         }
@@ -122,8 +141,13 @@ impl Provider<'_> {
 
     fn part(&self, index: usize, source: &Value, effects: &[Effect],
             part: &Value, kind: ReplayPart, status_count: f64) -> SimResult<Packet> {
+        let stug = matches!(kind, ReplayPart::StugEmbed | ReplayPart::StugExplosion | ReplayPart::StugChild);
         let prep = self.weapon.prepare_replay_part(index, kind, || {
             let mut mode = source.clone();
+            if stug {
+                mode["multishot"] = json!(1.0);
+                mode["chargeDamageMultiplier"] = Value::Null;
+            }
             let damage = &mut mode["damage"];
             damage["types"] = Value::Object(named(&part["damage"]).into_iter()
                 .map(|(name, amount)| (damage_type(&name).to_owned(), json!(amount))).collect());
@@ -134,6 +158,11 @@ impl Provider<'_> {
                 }
                 if let Some(chance) = part["status_chance"].as_f64() {
                     damage["procChance"] = json!(chance * source["multishot"].as_f64().unwrap_or(1.0));
+                }
+                if stug {
+                    damage["critChance"] = part["critChance"].clone();
+                    damage["critMultiplier"] = part["critMultiplier"].clone();
+                    damage["procChance"] = part["statusChance"].clone();
                 }
                 if rows(&part["forced_procs"]).contains(&json!("electricity")) {
                     damage["forcedProcs"].as_array_mut().unwrap().push(json!("PT_ELECTROCUTION"));
@@ -154,18 +183,31 @@ impl Provider<'_> {
             &filtered
         } else { effects };
         // The fallback terminal burst uses its zero-status launch snapshot.
-        let status_count = if kind != ReplayPart::Terminal && part["takes_condition_overload"] == true {
+        let status_count = if kind != ReplayPart::Terminal
+            && (part["takes_condition_overload"] == true || (stug && part["takesConditionOverload"] == true)) {
             status_count
         } else { 0.0 };
         let mut fields = self.weapon.reduce_prepared(index, &prep, effects, status_count, false, &[]);
         if part["takes_multishot"] == false || kind == ReplayPart::Terminal { fields.multishot = 1.0; }
         if let Some(count) = part["count"].as_f64().filter(|v| *v != 0.0) { fields.multishot *= count; }
         fields.weakpoint_damage_bonus = 0.0;
-        fields.weakpoint_crit_chance_bonus = wfcore_lib::mods::Num::F(0.0);
-        fields.weakpoint_crit_chance_relative = wfcore_lib::mods::Num::F(0.0);
-        fields.headshot_bonus_multiplier = 1.0;
+        let stug_explosion = kind == ReplayPart::StugExplosion;
+        if !stug_explosion {
+            fields.weakpoint_crit_chance_bonus = wfcore_lib::mods::Num::F(0.0);
+            fields.weakpoint_crit_chance_relative = wfcore_lib::mods::Num::F(0.0);
+            fields.headshot_bonus_multiplier = 1.0;
+        }
+        if stug {
+            fields.multishot = 1.0;
+            fields.area_direct = stug_explosion;
+            fields.radial_only = !stug_explosion;
+            fields.stackable_hit_event = true;
+            if kind != ReplayPart::StugChild {
+                fields.stack_native_fraction = fields.native_base_fraction;
+            }
+        }
         let mut packet = Packet::new(fields);
-        packet.radial = true;
+        packet.radial = !stug_explosion;
         packet.victim_crit = truth(&part["takes_victim_crit"]);
         packet.head_only = truth(&part["headOnly"]);
         packet.body_only = truth(&part["bodyOnly"]);
@@ -188,6 +230,29 @@ impl Provider<'_> {
                 && range.len() == 2 && delay.is_some_and(|v| (num(&range[0])..=num(&range[1])).contains(&v))
         })
     }
+}
+
+fn stug_profile(record: &Value, magazine: f64) -> SimResult<stackable::Profile> {
+    let max_stack = num(&record["maxStack"]);
+    let embed_seconds = num(&record["embedSeconds"]);
+    let embed_interval = num(&record["embedInterval"]);
+    if max_stack < 1.0 || embed_seconds <= 0.0 || embed_interval <= 0.0
+        || !record["embed"].is_object() || !record["explosion"].is_object() {
+        return Err("史特克胶团档案缺少伤害部件或有效计时".into());
+    }
+    let initial_stack = if truth(&record["chargedStacks"]) {
+        magazine.clamp(1.0, max_stack)
+    } else { num(&record["initialStack"]) };
+    Ok(stackable::Profile {
+        kind: stackable::STUG, max_stack, initial_stack, embed_seconds, embed_interval,
+        max_life: num(&record["maxLife"]), reset_life: truth(&record["resetLifeOnStack"]),
+        stacked_life: num(&record["stackedLife"]), merge_low: 0.0, merge_high: 0.0, merge_native: 0.0,
+        attach_at_stack: 0.0, singularity_interval: 0.0, child: record["child"].is_object(),
+        child_max: num(&record["childMaxCount"]), child_min: num(&record["childMinCount"]),
+        child_life: num(&record["childLife"]), child_bounces: num(&record["childBounceCount"]),
+        child_death_multiplier: num(&record["childDeathMultiplier"]),
+        child_active_limit: num(&record["childActiveLimit"]),
+    })
 }
 
 fn damage_type(value: &str) -> &str {
@@ -252,13 +317,20 @@ impl ReplayProvider for Provider<'_> {
         stats.contact_shiver = packet.contact_shiver;
         stats.contact_shiver_scale = packet.shiver_scale;
         stats.charge_pool_cost = 1.0;
+        stats.requires_full_ammo = packet.requires_full_ammo;
         Ok(stats)
     }
 
     fn stats_links(&self, object: ObjectId) -> ReplayResult<StatsLinks> {
         let views = self.views.borrow();
         let packet = &views.packets[object];
-        Ok(StatsLinks { additional: packet.additional.clone(), lingering: packet.lingering, ..StatsLinks::default() })
+        let stackable = packet.stug.as_ref().map(|_| (object, packet.stackable_parts.clone()));
+        Ok(StatsLinks { additional: packet.additional.clone(), lingering: packet.lingering, stackable, ..StatsLinks::default() })
+    }
+
+    fn stackable_profile(&self, object: ObjectId) -> ReplayResult<stackable::Profile> {
+        self.views.borrow().packets[object].stug.clone()
+            .ok_or_else(|| ReplayError::Unsupported("史特克胶团属性没有绑定档案".into()))
     }
 }
 
@@ -562,6 +634,30 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
         };
         let stacks: Map<String, Value> = ST_STACK_NAMES.into_iter().zip(output.averaged_stacks)
             .map(|(name, value)| (name.to_owned(), json!(value))).collect();
+        let projectile_lifecycle = details.projectiles.map_or_else(|| json!({}),
+            |(deployed, merged, explosions, singularities, children)| {
+                if children > 0 { limitations.push("stug-child-impact-geometry-unmodeled"); }
+                let mut summary = json!({"deployed": deployed, "merged": merged, "explosions": explosions,
+                    "singularities": singularities, "childProjectiles": children});
+                if details.unmodeled_projectile_remainder > 1e-9 {
+                    limitations.push("stug-over-cap-projectile-remainder-unverified");
+                    summary["unmodeledRemainder"] = json!(details.unmodeled_projectile_remainder);
+                }
+                summary
+            });
+        let projectile_events: Vec<_> = details.projectile_events.into_iter().map(|event| {
+            use stackable::EventKind::*;
+            let common = |kind| json!({"kind":kind,"time":event.time,"group":event.group,
+                "stacks":event.stacks,"targetGeneration":event.generation});
+            match event.kind {
+                Deploy => common("deploy"),
+                Embed => common("embed"),
+                Child => common("child"),
+                Merge { added } => { let mut row = common("merge"); row["addedStacks"] = json!(added); row }
+                Explosion { trigger } => { let mut row = common("explosion"); row["trigger"] = json!(trigger); row }
+                Children { count } => { let mut row = common("children-created"); row["count"] = json!(count); row }
+            }
+        }).collect();
         let enemy = target.record;
         json!({"shots": output.attacks, "transforms": details.transforms, "reloads": details.reloads,
             "syndicateEvents": details.syndicate_events.into_iter().map(|(time, name, damage)|
@@ -572,8 +668,8 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
             "dotByType": named(details.dot_by_type), "procCounts": named(details.proc_counts), "hitProbability": fields.hit_probability,
             "totalWindowDamage": total, "killsInWindow": score, "targetTotalEhp": ehp, "points": points, "stacks": stacks,
             "triggerSeries": series, "fieldDuration": null, "sniperCombo": null, "melee": schedule.map(|s| s.payload(&details.melee_events)), "manualDetonation": null,
-            "chargeVolley": null, "delayedAttackEvents": details.delayed_attacks, "projectileEvents": [],
-            "projectileLifecycle": {}, "onosSequence": null, "reloadShellEvents": details.reload_shell_events.into_iter()
+            "chargeVolley": null, "delayedAttackEvents": details.delayed_attacks, "projectileEvents": projectile_events,
+            "projectileLifecycle": projectile_lifecycle, "onosSequence": null, "reloadShellEvents": details.reload_shell_events.into_iter()
                 .map(|(time, rounds, source, form)| json!({"time": time, "rounds": rounds, "source": source, "form": form})).collect::<Vec<_>>(),
             "cryogenic": cryogenic.map(|(stacks, _, radius)| json!({"coldStacksPerPuncture": stacks as u64, "radiusMeters": radius,
                 "expectedColdApplications": details.cryogenic_expected, "neighborTargetsModeled": false})),
@@ -617,7 +713,7 @@ fn merge_branches(branches: &[Value]) -> Value {
     let center = mean(branches.iter().map(score), branches.len());
     let representative = branches.iter().min_by(|a, b| (score(a) - center).abs().total_cmp(&(score(b) - center).abs())).unwrap();
     let mut result = merge(&branches.iter().collect::<Vec<_>>(), representative);
-    for key in ["windowSeconds", "hitProbability", "context"] {
+    for key in ["windowSeconds", "hitProbability", "context", "projectileEvents", "projectileLifecycle"] {
         result[key] = representative[key].clone();
     }
     let mut unsupported = Vec::new();

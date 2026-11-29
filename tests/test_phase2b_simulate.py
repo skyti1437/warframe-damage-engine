@@ -165,6 +165,48 @@ class Phase2bSimulateTests(unittest.TestCase):
                 for _, damage in dots:
                     self.assertAlmostEqual(damage, raw_tick)
 
+    def test_stug_distinguishes_born_full_from_a_merge_at_the_cap(self):
+        body = {
+            "weapon": "/Lotus/Weapons/Grineer/Pistols/GrineerCrossbow/GrineerGooGun",
+            "enemy": TARGET, "level": 1, "steelPath": False, "headshotChance": 0, "fireMode": 2,
+            "damageModel": "custom",
+            "defenseSnapshot": {"health": 1e8, "baseLevel": 1, "armour": 0, "shield": 0,
+                                "healthType": "RK_FLESH", "armourType": "RK_FERRITE_ARMOR", "shieldType": "RK_SHIELD"},
+            "enemyEnhancements": {"noOverguard": True, "shieldOverride": 0},
+        }
+        expected = {
+            "born-full": (400, -80, 1.8, 1, 1.5, "timer", 3037.5),
+            "merge": (200, 60, 0.5, 2, 0.25, "merge", 2250.0),
+            "merge-past-original-fuse": (200, -50, 1.59, 2, 0.8, "merge", 2250.0),
+            "unverified-remainder": (440, -80, 1.8, 1, 1.5, "timer", 3037.5),
+        }
+        cases = []
+        for identifier, (multi, speed, window, *_) in expected.items():
+            stats = [{"code": "S", "value": multi}, {"code": "R", "value": abs(speed), "negative": speed < 0},
+                     {"code": "0", "value": 100, "negative": True}, {"code": "2", "value": 100, "negative": True}]
+            cases.append({"id": identifier, "body": {**body, "windowSeconds": window, "riven": {
+                "rank": 8, "slot": 0, "polarity": "AP_ATTACK", "disposition": 1, "stats": stats,
+            }}})
+        for result in self.simulate(cases):
+            with self.subTest(case=result["id"]):
+                self.assertEqual(result["status"], 200, result["response"])
+                _, _, _, shots, when, trigger, damage = expected[result["id"]]
+                timeline = result["response"]["benchmarkTimeline"]
+                self.assertEqual(timeline["shots"], shots)
+                lifecycle = timeline["projectileLifecycle"]
+                self.assertEqual((lifecycle["explosions"], lifecycle["childProjectiles"]), (1, 5))
+                events = timeline["projectileEvents"]
+                explosions = [event for event in events if event["kind"] == "explosion"]
+                self.assertEqual(explosions, [{"kind": "explosion", "time": when, "group": 1,
+                                              "stacks": 5, "targetGeneration": 0, "trigger": trigger}])
+                self.assertEqual([e["time"] for e in events if e["kind"] == "embed"],
+                                 [0.0, 1.0] if trigger == "timer" else [0.0])
+                self.assertEqual(timeline["directWindow"], damage)
+                self.assertEqual(timeline["dotWindow"], 0.0)
+                if result["id"] == "unverified-remainder":
+                    self.assertAlmostEqual(lifecycle["unmodeledRemainder"], 0.4)
+                    self.assertIn("stug-over-cap-projectile-remainder-unverified", timeline["limitations"])
+
     def test_phase0_golden(self):
         by_id = {
             case["id"]: case
