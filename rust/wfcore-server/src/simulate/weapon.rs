@@ -570,7 +570,7 @@ impl<'a> Weapon<'a> {
         } else { &Value::Null }
     }
 
-    fn innate_effects(&self, index: usize) -> &[Effect] {
+    pub(super) fn innate_effects(&self, index: usize) -> &[Effect] {
         self.cache[index].innate.get_or_init(|| {
             self.innate.iter().filter(|source| {
                 !truth(&source["fireModes"]) || rows(&source["fireModes"]).iter().any(|v| v == index)

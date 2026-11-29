@@ -78,6 +78,47 @@ class Phase2bSimulateTests(unittest.TestCase):
         mismatches = list(islice(differences(expected, actual), 12))
         self.assertFalse(mismatches, "\n".join(mismatches))
 
+    def test_incarnon_charge_stops_on_the_killing_pellet(self):
+        body = {
+            "weapon": BOAR, "enemy": TARGET, "level": 1, "steelPath": False,
+            "headshotChance": 1, "windowSeconds": 0.15, "fireMode": 1,
+            "scenario": {"incarnonCycle": True, "combatState": {"gaugeChargingHeadshots": True}},
+            "enemyEnhancements": {"noOverguard": True, "shieldOverride": 0},
+            "damageModel": "custom",
+            "defenseSnapshot": {"baseLevel": 1, "armour": 0, "shield": 0,
+                                "healthType": "RK_FLESH", "armourType": "RK_FERRITE_ARMOR",
+                                "shieldType": "RK_SHIELD"},
+        }
+        cases = [{"id": str(health), "body": {**body, "defenseSnapshot": {
+            **body["defenseSnapshot"], "health": health}}} for health in (1, 10_000_000)]
+        for result, (gauge, generations) in zip(self.simulate(cases), ((1, 1), (8, 0)), strict=True):
+            self.assertEqual(result["status"], 200, result["response"])
+            timeline = result["response"]["benchmarkTimeline"]
+            self.assertEqual(timeline["shots"], 1)
+            self.assertEqual(timeline["points"][-1]["generation"], generations)
+            self.assertEqual(timeline["points"][-1]["gauge"], gauge)
+
+    def test_cedo_reads_innate_co_from_zero_duration_status_in_the_same_shot(self):
+        body = {
+            "weapon": "/Lotus/Weapons/Tenno/LongGuns/TnAlchemistShotgun/TnAlchemistShotgun",
+            "enemy": TARGET, "level": 170, "steelPath": True, "headshotChance": 0,
+            "windowSeconds": 0.15, "fireMode": 0,
+            "enemyEnhancements": {"noOverguard": True, "shieldOverride": 0},
+        }
+        cases = [{"id": str(duration), "body": {**body, "riven": {
+            "rank": 8, "disposition": 1, "slot": 0, "polarity": "AP_ATTACK",
+            "stats": [{"code": "3", "value": duration, "negative": True}, {"code": "2", "value": 29900}],
+        }}} for duration in (100, 120)]
+        for result in self.simulate(cases):
+            self.assertEqual(result["status"], 200, result["response"])
+            stats = result["response"]["moddedStats"]
+            timeline = result["response"]["benchmarkTimeline"]
+            self.assertEqual((stats["multishot"], stats["status_chance"]), (6, 1))
+            self.assertEqual(timeline["shots"], 1)
+            self.assertEqual(timeline["procCounts"], {"DT_PUNCTURE": 6})
+            self.assertEqual(timeline["dotWindow"], 0)
+            self.assertAlmostEqual(timeline["directWindow"], 34.434744103252875)
+
     def test_phase0_golden(self):
         by_id = {
             case["id"]: case

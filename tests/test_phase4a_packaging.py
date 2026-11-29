@@ -15,6 +15,7 @@ import unittest
 import zipfile
 
 from tests.test_phase2a_server import BUILD, FINGERPRINT, GOLDEN, HOST, ROOT, SERVER, free_port, ready_server
+from tests.test_phase3b_analyze_matrix import standalone_golden_response
 from tools.package_rust_bundle import native_platform
 from tools.phase0_benchmark_and_record import differences, request_json, stable_response
 
@@ -178,7 +179,8 @@ class Phase4aPackagingTests(unittest.TestCase):
             for entry, result in zip(selected, results, strict=True):
                 with self.subTest(case=entry["id"]):
                     actual = {"status": result["status"], "response": stable_response(entry["path"], result["response"])}
-                    mismatches = list(islice(differences(entry["expected"], actual), 24))
+                    expected = {"status": entry["expected"]["status"], "response": standalone_golden_response(entry)}
+                    mismatches = list(islice(differences(expected, actual), 24))
                     self.assertFalse(mismatches, "\n".join(mismatches))
 
             # 改动隔离目录中 source-lock 的一个结尾空白字节，JSON 内容保持等价。

@@ -59,6 +59,7 @@ struct Provider<'a> {
     effects: &'a Effects,
     schedule: Option<&'a Schedule>,
     duplicate: Option<(f64, f64)>,
+    exact_co_count: bool,
     views: RefCell<Views>,
 }
 
@@ -78,17 +79,17 @@ impl Provider<'_> {
             effects.push(Effect::last_multishot(self.evolution.last_multishot));
         }
         if no_co { effects.retain(|effect| effect.upgrade != "WEAPON_DAMAGE_IF_VICTIM_PROC_ACTIVE"); }
-        let ceiling = live.ceil();
-        if live != ceiling {
+        let count = if self.exact_co_count { live } else { live.ceil() };
+        if live != count {
             for effect in &mut effects {
                 if matches!(effect.upgrade.as_str(), "WEAPON_DAMAGE_IF_VICTIM_PROC_ACTIVE" | "WEAPON_CRIT_CHANCE_IF_VICTIM_PROC_ACTIVE") {
-                    effect.value = effect.value * live / ceiling;
+                    effect.value = effect.value * live / count;
                 }
             }
         }
         let profile = self.weapon.profile(index);
         let mode = &self.weapon.modes[index];
-        let mut packet = Packet::new(self.weapon.reduce_mode(index, &effects, false, ceiling, heavy, &[])?);
+        let mut packet = Packet::new(self.weapon.reduce_mode(index, &effects, false, count, heavy, &[])?);
         packet.charge_before_fire = truth(&profile["charge"]["beforeFire"]);
         packet.native_cooldown = num(&mode["nativeFireCooldownSeconds"]);
         let mut radials = Vec::new();
@@ -97,19 +98,19 @@ impl Provider<'_> {
                 if num(&part["armingDistance"]) > self.weapon.req.scenario.distance.unwrap_or(f64::INFINITY) {
                     continue;
                 }
-                let part = self.part(index, mode, &effects, part, ReplayPart::Radial(ordinal), ceiling)?;
+                let part = self.part(index, mode, &effects, part, ReplayPart::Radial(ordinal), count)?;
                 radials.push(views.push(part));
             }
         }
         if let Some(part) = profile.get("lingering").filter(|v| v.is_object()) {
-            let field = self.part(index, mode, &effects, part, ReplayPart::Field, ceiling)?;
+            let field = self.part(index, mode, &effects, part, ReplayPart::Field, count)?;
             packet.lingering = Some((views.push(field), num(&part["tick_rate"]), num(&part["duration_seconds"])));
         }
         // 档案中的末端爆炸与变形主弹各自结算，但使用同一份暴击和触发面板基值。
         let cycle = self.weapon.incarnon;
         if self.weapon.is_incarnon(index) && radials.is_empty()
             && matches!(text(&cycle["referenceId"]), "burston_incarnon" | "burston_prime_incarnon") {
-            radials.push(views.push(self.part(index, mode, &effects, &cycle["radial"], ReplayPart::Terminal, ceiling)?));
+            radials.push(views.push(self.part(index, mode, &effects, &cycle["radial"], ReplayPart::Terminal, count)?));
         }
         let radial = radials.first().copied();
         if let Some(id) = radial { views.packets[id].additional.extend(radials.into_iter().skip(1)); }
@@ -219,6 +220,8 @@ impl ReplayProvider for Provider<'_> {
     }
 
     fn supports_co_variants(&self) -> bool { false }
+
+    fn sequential_gun_hits(&self) -> bool { true }
 
     fn melee_starting_tier(&self) -> u64 { self.weapon.req.scenario.combo }
 
@@ -366,13 +369,19 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
     let enervate = enervate_card.map(|c| replay::EnervateInput { reset_after: c.rank as i64 + 1,
         min_interval: 1.0 / 30.0, fixed_stacks: c.stacks.map(|v| v as f64), uptime: c.uptime.unwrap_or(1.0),
         ignore_selected: arcane_status::ignore_selected(weapon.path, req.mode) });
-    let provider = Provider { weapon, evolution, effects, schedule, duplicate, views: RefCell::new(Views::default()) };
+    let zero_duration = fields.proc_duration_multiplier <= 0.0
+        || fields.proc_duration_types.iter().any(|(_, scale)| *scale <= 0.0);
+    let exact_co_count = schedule.is_none() && zero_duration;
+    let provider = Provider { weapon, evolution, effects, schedule, duplicate, exact_co_count,
+        views: RefCell::new(Views::default()) };
     let (initial, _) = provider.view(if schedule.is_some() { 0 } else { req.mode }, false, &initial_stacks, false, false, 0.0)?;
     let tier_keys: Vec<_> = effects.tier_terms.iter().enumerate()
         .map(|(i, (key, cap, _))| (effects.sources.len() + i, key.clone(), *cap)).collect();
     let has_co = |e: &Effect| matches!(e.upgrade.as_str(),
         "WEAPON_DAMAGE_IF_VICTIM_PROC_ACTIVE" | "WEAPON_CRIT_CHANCE_IF_VICTIM_PROC_ACTIVE");
-    let live_types_enabled = effects.static_terms.iter().chain(effects.sources.iter().flat_map(|s| &s.effects)).any(has_co);
+    let live_types_enabled = effects.static_terms.iter().chain(effects.sources.iter().flat_map(|s| &s.effects)).any(has_co)
+        || (exact_co_count && (weapon.innate_effects(req.mode).iter().any(has_co)
+            || (cycle.is_some() && weapon.innate_effects(0).iter().any(has_co))));
     let melee_rate = schedule.map(|_| provider.views.borrow().packets[initial].fields.fire_rate.f());
     let battery = &profile["battery"];
     let shell = profile;

@@ -145,6 +145,8 @@ pub trait ReplayProvider {
     }
     /// 调用方可直接从效果重算实时异况属性，省去整数档缓存。
     fn supports_co_variants(&self) -> bool { true }
+
+    fn sequential_gun_hits(&self) -> bool { false }
     fn melee_starting_tier(&self) -> u64 { 0 }
     fn check_signals(&self) -> ReplayResult<()> {
         Ok(())
@@ -423,7 +425,7 @@ enum Kind {
     ZymosCarrier(usize, f64),
     ZymosSpawn(usize, ObjectId, f64),
     ZymosHit(usize, usize),
-    DelayedAttack(usize, f64),
+    DelayedAttack(ProjectileBatch),
     Lingering(usize),
     OwnedEmbed(u64,usize),
     SourceField(u64,usize,usize,bool),
@@ -747,6 +749,8 @@ struct Replay<'a> {
     pooled: [CappedPool; 4],
     tau: Option<CappedPool>,
     presence: FxIndexMap<D, StatusPresence>,
+    batch_status_absence: Option<FxIndexMap<D, f64>>,
+    projectile_impacts: u64,
     proc_piles: FxIndexMap<D, ProcPile>,
     dots: Vec<DotInstance>,
     dot_modes: Vec<u8>,
@@ -1371,7 +1375,19 @@ impl Replay<'_> {
     // ── 武器属性与伤害包 ──
 
     fn live_proc_types(&mut self, t: f64) -> f64 {
-        psum(self.presence.values_mut().map(|presence| presence.probability(t)))
+        let Some(batch) = self.batch_status_absence.as_ref().filter(|batch| !batch.is_empty()) else {
+            return psum(self.presence.values_mut().map(|presence| presence.probability(t)));
+        };
+        // 同类短暂异常只补足当前仍未生效的概率。
+        let mut total = PySum::new();
+        for (&dtype, presence) in &mut self.presence {
+            let p = presence.probability(t);
+            total.add(p + (1.0 - p) * (1.0 - batch.get(&dtype).copied().unwrap_or(1.0)));
+        }
+        for (&dtype, &absence) in batch {
+            if !self.presence.contains_key(&dtype) { total.add(1.0 - absence); }
+        }
+        total.value()
     }
 
     fn snapshot_victim_procs(&mut self, t: f64) {
@@ -2261,6 +2277,7 @@ impl Replay<'_> {
         }
         self.tau = None;
         self.presence.clear();
+        if let Some(batch) = &mut self.batch_status_absence { batch.clear(); }
         self.attribution.reset();
         self.frozen_until = -1.0;
         for pile in self.proc_piles.values_mut() { pile.reset(); }
@@ -2586,6 +2603,16 @@ impl Replay<'_> {
         result
     }
 
+    fn proc_absence(&mut self, st: usize, dtype: D, aim: f64, count: f64, rate: f64, weapon: bool)
+        -> ReplayResult<f64> {
+        let probability = self.no_status_probability(st, dtype, aim)?;
+        let mut absence = if rate == 1.0 { probability } else { pow(probability, rate) };
+        let missing_expected = 1.0 - pmin(count, 1.0);
+        if absence >= 1.0 { absence = missing_expected; }
+        if !weapon { absence = pmax(absence, missing_expected); }
+        Ok(absence)
+    }
+
     fn add_pile(&mut self, d:D, t:f64, duration:f64, outcomes:&[Rc<PileKernel>], source:usize) {
         for outcome in outcomes {
             let schedule = self.proc_piles.entry(d).or_insert_with(||ProcPile::new(if d==GAS {Some(10)} else {None}))
@@ -2688,33 +2715,24 @@ impl Replay<'_> {
                 self.signal(&name, t, n);
                 self.signal("on-proc", t, n);
             }
-            if scale <= 0.0 {
-                if self.empowered_hit(st, d, n, t, weapon)? {
-                    return Ok(());
-                }
-                continue;
-            }
             let row = data.rows.get(&d);
             let duration = match &row {
                 Some(r) => r.duration,
                 None => duration_of(d).unwrap_or(6.0) * scale,
             };
-            if duration <= 0.0 {
+            if scale <= 0.0 || duration <= 0.0 {
+                if self.batch_status_absence.is_some() && self.live_types_enabled {
+                    let absence = self.proc_absence(status_view, d, aim, n, rate, weapon)?;
+                    *self.batch_status_absence.as_mut().unwrap().entry(d).or_insert(1.0) *= absence;
+                }
                 if self.empowered_hit(st, d, n, t, weapon)? {
                     return Ok(());
                 }
                 continue;
             }
             let _ns = crate::counters::Timer::start(crate::counters::NOSTATUS);
-            let probability = self.no_status_probability(status_view, d, aim)?;
-            let mut absence = if rate == 1.0 { probability } else { pow(probability, rate) };
+            let mut absence = self.proc_absence(status_view, d, aim, n, rate, weapon)?;
             drop(_ns);
-            if absence >= 1.0 && n > 0.0 {
-                absence = 1.0 - pmin(n, 1.0);
-            }
-            if !weapon {
-                absence = pmax(absence, 1.0 - pmin(n, 1.0));
-            }
             let pile_events = if d == GAS || d == ELECTRICITY {
                 row.as_ref().map(|r| self.pile_outcomes(st, r, n))
             } else { None };
@@ -2911,6 +2929,94 @@ impl Replay<'_> {
         self.signal("on-noncrit-no-proc", t, instances * noncrit * no_proc);
     }
 
+    fn direct_charge(&self, st: usize, aim: f64) -> f64 {
+        match self.cycle {
+            Some(c) if self.form == BASE && !self.stats[st].radial_only && c.charge_on != 2 => {
+                let eligible = if c.charge_on == 1 { 1.0 } else { aim };
+                eligible * self.stats[st].incarnon_charge_multiplier
+            }
+            _ => 0.0,
+        }
+    }
+
+    fn add_direct_charge(&mut self, per_hit: f64, hits: f64) {
+        if per_hit != 0.0 && self.form == BASE {
+            let cap = self.cycle.unwrap().hits;
+            self.gauge = pmin(cap, self.gauge + per_hit * hits);
+        }
+    }
+
+    fn may_overkill(&mut self, shot: ProjectileBatch) -> ReplayResult<bool> {
+        if self.ehp <= 0.0 { return Ok(false); }
+        if self.empowered.is_some() || self.fortifier.is_some() || !self.extra_hits.is_empty() {
+            return Ok(true);
+        }
+        let key = self.packet(shot.part, shot.aim)?;
+        let health = self.pools[2];
+        let vector = &self.packets[&key].vector;
+        let raw_health = psum(vector.iter().map(|&(dtype, raw)| {
+            pmax(0.0, raw) * pmax(0.0, 1.0 + self.faction_delta(dtype))
+        })) * self.damage_rate_multiplier * shot.damage_factor;
+        // 已有病毒按当前状态读取。可能新增病毒时采用上限，腐蚀等减甲也不能超过无甲伤害。
+        let new_viral = self.status_rate_multiplier > 0.0
+            && (self.encumber.is_some() || self.packets[&key].procs.iter().any(|&(dtype, n)| dtype == VIRAL && n > 0.0));
+        let viral = if new_viral { 4.25 } else { self.vulnerability(VIRAL) };
+        if raw_health * viral >= health - 1e-7 {
+            return Ok(true);
+        }
+        // 派生破防伤害可在本次冲击内击杀原目标。
+        let new_magnetic = self.status_rate_multiplier > 0.0
+            && (self.encumber.is_some() || self.packets[&key].procs.iter().any(|&(dtype, n)| dtype == MAGNETIC && n > 0.0));
+        Ok((self.pools[0] > 0.0 || self.pools[1] > 0.0) && (new_magnetic || self.count(MAGNETIC) > 0.0))
+    }
+
+    fn projectile_batch(&mut self, shot: ProjectileBatch, t: f64) -> ReplayResult<f64> {
+        let total = self.stats[shot.part].multishot;
+        let generation = self.gen;
+        self.batch_status_absence = shot.co_damage_scale.map(|_| FxIndexMap::default());
+        let mut hits = 0.0;
+        for index in 0..ceil_i(total).max(0) {
+            if self.gen != generation { break; }
+            self.projectile_impacts += 1;
+            if self.projectile_impacts > REPLAY_EVENT_LIMIT {
+                return Err(ReplayError::Runaway(format!("replay exceeded {REPLAY_EVENT_LIMIT} projectile impacts")));
+            }
+            self.snapshot_victim_procs(t);
+            let weight = pmin(1.0, total - index as f64);
+            let mut part = shot.part;
+            if let Some(scale) = shot.co_damage_scale {
+                if self.batch_status_absence.as_ref().is_some_and(|batch| !batch.is_empty()) && self.form == shot.form {
+                    part = self.model(t)?.0;
+                    if scale != 1.0 {
+                        part = self.derive(part, 52, scale, |v| {
+                            for (_, damage) in &mut v.core.damage_types { *damage *= scale; }
+                            v.damage_types = v.core.damage_types.clone();
+                            v.core.dot_base_damage = v.core.dot_base_damage.map(|damage| damage * scale);
+                            v.drop_private();
+                        });
+                    }
+                }
+            }
+            part = self.derive(part, 53, weight, |v| {
+                v.multishot = weight;
+                v.core.multishot = weight;
+                v.drop_private();
+            });
+            let key = self.packet(part, shot.aim)?;
+            let vector: Vector = self.packets[&key].vector.iter()
+                .map(|&(d, damage)| (d, damage * self.damage_rate_multiplier * shot.damage_factor)).collect();
+            let cv2 = self.spread(part, shot.aim);
+            self.proc_source = Some(part);
+            self.add_direct_charge(shot.charge, weight);
+            hits += weight;
+            let died = self.take(&vector, t, DIRECT, WeakKill::Flag(true), cv2, false)?;
+            self.noncrit_no_proc_hit(part, shot.aim, t);
+            if !died { self.add_procs_scaled(part, shot.aim, t, key, shot.damage_factor)?; }
+        }
+        self.batch_status_absence = None;
+        Ok(hits)
+    }
+
     fn beam_tick(&mut self, time: f64, interval: f64, floor: f64) -> f64 {
         if let Some(last) = self.beam_last {
             let idle = time - last - interval;
@@ -2923,6 +3029,17 @@ impl Replay<'_> {
         self.beam_last = Some(time);
         value
     }
+}
+
+#[derive(Clone, Copy)]
+struct ProjectileBatch {
+    part: usize,
+    aim: f64,
+    form: u8,
+    damage_factor: f64,
+    co_damage_scale: Option<f64>,
+    charge: f64,
+    sequential: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -3565,23 +3682,32 @@ impl Replay<'_> {
                     self.delayed_attacks += 1;
                     self.radial_hit(part, sniper_factor, t, true)?;
                 }
-                Kind::DelayedAttack(part, aim) => {
+                Kind::DelayedAttack(shot) => {
                     self.delayed_attacks += 1;
-                    let key = self.packet(part, aim)?;
-                    let vector: Vector = self.packets[&key].vector.iter().map(|(k, v)| (*k, v * self.damage_rate_multiplier)).collect();
-                    let cv2 = self.spread(part, aim);
-                    let radial_only = self.stats[part].radial_only;
-                    self.proc_source = Some(part);
-                    if !self.take(&vector, t, DIRECT, WeakKill::Flag(!radial_only), cv2, false)? {
-                        self.add_procs(part, aim, t, key)?;
-                    }
-                    let puncture = if radial_only { 0.0 } else { self.live_crit().0 };
+                    let (part, aim) = (shot.part, shot.aim);
+                    let serial = shot.sequential && (shot.co_damage_scale.is_some() || self.may_overkill(shot)?);
+                    let ms = if serial {
+                        self.projectile_batch(shot, t)?
+                    } else {
+                        let key = self.packet(part, aim)?;
+                        let vector: Vector = self.packets[&key].vector.iter().map(|(k, v)| (*k, v * self.damage_rate_multiplier)).collect();
+                        let cv2 = self.spread(part, aim);
+                        let radial_only = self.stats[part].radial_only;
+                        self.proc_source = Some(part);
+                        if !self.take(&vector, t, DIRECT, WeakKill::Flag(!radial_only), cv2, false)? {
+                            self.add_procs(part, aim, t, key)?;
+                        }
+                        let hits = self.stats[part].multishot;
+                        self.add_direct_charge(shot.charge, hits);
+                        hits
+                    };
+                    let puncture = if self.stats[part].radial_only { 0.0 } else { self.live_crit().0 };
                     self.enervate_hit(part, t, puncture, aim);
-                    let (ms, cc) = (self.stats[part].multishot, self.stats[part].crit_chance);
+                    let cc = self.stats[part].crit_chance;
                     self.signal("on-hit", t, ms);
                     self.signal("on-headshot", t, aim * ms);
                     self.signal("on-crit", t, pmin(cc, 1.0) * ms);
-                    self.noncrit_no_proc_hit(part, aim, t);
+                    if !serial { self.noncrit_no_proc_hit(part, aim, t); }
                 }
                 Kind::EmbeddedTick(id) | Kind::EmbeddedDeath(id) => {
                     let death=matches!(event.kind,Kind::EmbeddedDeath(_));
@@ -4000,6 +4126,7 @@ impl Replay<'_> {
                         self.push(t + self.stats[active].charge_time, Kind::ChargedFire, None);
                         continue;
                     }
+                    let mut shot_damage_scale = 1.0;
                     if self.stats[active].charge_volley {
                         let loaded = match volley_pending.take() {
                             Some(n) => n,
@@ -4010,6 +4137,7 @@ impl Replay<'_> {
                                 continue;
                             }
                         };
+                        shot_damage_scale *= loaded;
                         self.volley_rounds=loaded;
                         let views=self.model(t)?;
                         active=views.0;radial=views.1;
@@ -4042,6 +4170,7 @@ impl Replay<'_> {
                         self.cycle.map(|c| c.damage_scale).unwrap_or(1.0)
                     } else { 1.0 };
                     if charge_scale != 1.0 {
+                        shot_damage_scale *= charge_scale;
                         let scaled = |v: &mut Stats| {
                             for entry in v.core.damage_types.iter_mut() { entry.1 *= charge_scale; }
                             v.damage_types = v.core.damage_types.clone();
@@ -4115,6 +4244,7 @@ impl Replay<'_> {
                             v.drop_private();
                         };
                         if !incarnon_form {
+                            shot_damage_scale *= factor;
                             active = self.derive(active, 9, factor, scaled);
                         }
                         if let (Some(r), true) = (radial, has_radial) {
@@ -4139,6 +4269,7 @@ impl Replay<'_> {
                     let refreshed_contact_first_factor=if first_round && self.provider.has_refresh(self.stats[active].obj)? {1.0+self.stats[active].first_shot_damage_bonus}else{1.0};
                     if first_round && self.stats[active].first_shot_damage_bonus != 0.0 {
                         let factor = 1.0 + self.stats[active].first_shot_damage_bonus;
+                        shot_damage_scale *= factor;
                         active = self.derive(active, 1, factor, |v| {
                             for e in v.core.damage_types.iter_mut() {
                                 e.1 *= factor;
@@ -4166,6 +4297,7 @@ impl Replay<'_> {
                             });
                         } else {
                             let adjustment = (reduced / (1.0 + afforded)) / (previous / normal);
+                            shot_damage_scale *= adjustment;
                             active = self.derive(active, 7, afforded, |v| {
                                 v.multishot = 1.0 + afforded;
                                 v.core.multishot = v.multishot;
@@ -4205,6 +4337,19 @@ impl Replay<'_> {
                     let aim = if radial_only || no_contact { 0.0 } else { self.head };
                     let primary_delay = self.stats[active].primary_delay;
                     let stack = self.stats[active].stackable.clone();
+                    let gun_contact = self.provider.sequential_gun_hits() && self.melee.is_none()
+                        && !no_contact && !radial_only && !continuous && !self.impact_embed
+                        && self.mines.is_none() && stack.is_none() && nox_projectile.is_none()
+                        && self.physical_lane_length == 0;
+                    let charge = self.direct_charge(active, aim);
+                    let core = &self.stats[active].core;
+                    let batch_co = gun_contact && self.live_types_enabled && self.status_rate_multiplier > 0.0
+                        && (core.proc_duration_multiplier <= 0.0
+                            || core.proc_duration_types.iter().any(|&(d, _)| core.duration_scale(d) <= 0.0));
+                    let shot = ProjectileBatch { part: active, aim, form: self.form, damage_factor: sniper_factor,
+                        co_damage_scale: batch_co.then_some(shot_damage_scale), charge: if gun_contact { charge } else { 0.0 },
+                        sequential: gun_contact && hit_count > 1.0 && (batch_co || charge > 0.0) };
+                    let mut settled_projectiles = false;
                     let mut projectile_wait = 0.0;
                     if self.physical_lane_length>0 {
                         let total=self.stats[active].multishot;
@@ -4214,6 +4359,7 @@ impl Replay<'_> {
                         hit_count=number as f64;
                         let phase=self.physical_lane_phase;
                         self.physical_lane_phase=(phase+number)%self.physical_lane_length;
+                        self.batch_status_absence = Some(FxIndexMap::default());
                         for n in 0..number {
                             if self.gen!=generation {self.stale+=1;continue;}
                             self.snapshot_victim_procs(t);
@@ -4250,6 +4396,7 @@ impl Replay<'_> {
                             }}
                         }
                         self.physical_lane_selected=None;
+                        self.batch_status_absence = None;
                     } else if let Some((tick_part,blast_part))=nox_projectile {
                         let ms=pmax(0.0,self.stats[active].multishot);
                         let whole=ms.floor() as usize;
@@ -4308,23 +4455,28 @@ impl Replay<'_> {
                     } else if no_contact {
                         // 此次接触回调为空，只有已发出的连锁和到期伤害包能命中。
                     } else if primary_delay != 0.0 {
-                        self.push(t + primary_delay, Kind::DelayedAttack(active, aim), Some(generation));
+                        let delayed = ProjectileBatch { damage_factor: 1.0, ..shot };
+                        self.push(t + primary_delay, Kind::DelayedAttack(delayed), Some(generation));
                     } else {
-                        let key = self.packet(active, aim)?;
-                        let floor = if self.form == BASE { self.beam_floor_base } else { self.beam_floor };
-                        let ramp = match (continuous, floor) {
-                            (true, Some(floor)) => self.beam_tick(t, 1.0 / speed, floor),
-                            _ => 1.0,
+                        let (died, packet) = if shot.sequential && (batch_co || self.may_overkill(shot)?) {
+                            hit_count = self.projectile_batch(shot, t)?;
+                            settled_projectiles = true;
+                            (self.gen != generation, None)
+                        } else {
+                            let key = self.packet(active, aim)?;
+                            let floor = if self.form == BASE { self.beam_floor_base } else { self.beam_floor };
+                            let ramp = match (continuous, floor) {
+                                (true, Some(floor)) => self.beam_tick(t, 1.0 / speed, floor),
+                                _ => 1.0,
+                            };
+                            let vector: Vector = self.packets[&key].vector.iter()
+                                .map(|(k, v)| (*k, v * self.damage_rate_multiplier * ramp * sniper_factor)).collect();
+                            let cv2 = self.spread(active, aim);
+                            self.proc_source = Some(active);
+                            let died = self.take(&vector, t, DIRECT, WeakKill::Flag(!radial_only), cv2, false)?;
+                            self.noncrit_no_proc_hit(active, aim, t);
+                            (died, Some(key))
                         };
-                        let vector: Vector = self.packets[&key]
-                            .vector
-                            .iter()
-                            .map(|(k, v)| (*k, v * self.damage_rate_multiplier * ramp * sniper_factor))
-                            .collect();
-                        let cv2 = self.spread(active, aim);
-                        self.proc_source = Some(active);
-                        let died = self.take(&vector, t, DIRECT, WeakKill::Flag(!radial_only), cv2, false)?;
-                        self.noncrit_no_proc_hit(active, aim, t);
                         if !finite_fields.is_empty() && self.stats[active].multishot>0.0 {
                             self.finite_field_activations+=1;
                             if self.finite_field_packets.is_empty() {self.finite_field_packets=vec![0;finite_fields.len()];}
@@ -4337,7 +4489,7 @@ impl Replay<'_> {
                             }
                         }
                         if !died {
-                            self.add_procs_scaled(active, aim, t, key, sniper_factor)?;
+                            if let Some(key) = packet { self.add_procs_scaled(active, aim, t, key, sniper_factor)?; }
                             if !source_owned_fields.is_empty() && self.gen==generation && self.stats[active].multishot>0.0 {
                                 self.source_field_activations+=1;
                                 if self.source_field_packets.is_empty() {self.source_field_packets=vec![0;source_owned_fields.len()];}
@@ -4450,7 +4602,14 @@ impl Replay<'_> {
                         }
                     }
                     if nox_projectile.is_none() && !no_contact && self.physical_lane_length==0 && primary_delay == 0.0 && self.mines.is_none() && stack.is_none() {
-                        self.enervate_hit(active, t, shot_puncture, aim);
+                        let contact = if settled_projectiles && hit_count != self.stats[active].multishot {
+                            self.derive(active, 53, hit_count, |v| {
+                                v.multishot = hit_count;
+                                v.core.multishot = hit_count;
+                                v.drop_private();
+                            })
+                        } else { active };
+                        self.enervate_hit(contact, t, shot_puncture, aim);
                     }
                     if let Some((cost, fire_seconds, _)) = quanta {
                         self.push(t + fire_seconds, Kind::QuantaPrimary(cost), None);
@@ -4500,12 +4659,13 @@ impl Replay<'_> {
                     ) * hit_count;
                     self.signal("on-crit", t, crit);
                     }
-                    if let Some(c) = self.cycle {
-                        let a = &self.stats[active];
-                        if self.form == BASE && !a.radial_only && c.charge_on != 2 {
-                            let per = if c.charge_on == 1 { 1.0 } else { self.head };
-                            self.gauge = pmin(c.hits, self.gauge + per * a.multishot * a.incarnon_charge_multiplier);
+                    if gun_contact {
+                        if !settled_projectiles && primary_delay == 0.0 {
+                            self.add_direct_charge(charge, hit_count);
                         }
+                    } else {
+                        let hits = self.stats[active].multishot;
+                        self.add_direct_charge(charge, hits);
                     }
                     let s = &self.stats[active];
                     let cost = if self.incarnon_form() {
@@ -4900,6 +5060,8 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
                  CappedPool::new(input.puncture_cap)],
         tau: None,
         presence: FxIndexMap::default(),
+        batch_status_absence: None,
+        projectile_impacts: 0,
         proc_piles: FxIndexMap::default(),
         dots: Vec::new(),
         dot_modes: Vec::new(),
