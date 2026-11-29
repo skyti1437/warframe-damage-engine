@@ -35,7 +35,7 @@ pub(super) fn panel_effect(upgrade: &str) -> bool {
 }
 
 impl<'a> Card<'a> {
-    pub fn new(raw: &'a Value, rank: u64, req: &Request<'_>) -> Self {
+    pub fn new(data: &EngineData, raw: &'a Value, rank: u64, req: &Request<'_>) -> Self {
         let path = text(&raw["path"]);
         let mut stacks = Map::new();
         for condition in rows(&raw["conditionalEffects"]).iter().filter(|c| loadout::kill_gate(c)) {
@@ -45,8 +45,7 @@ impl<'a> Card<'a> {
         }
         let mut skipped = Vec::new();
         let effects = loadout::expand(raw, rank, req, &stacks, &mut skipped);
-        let family = ["modFamily", "nameTag", "nameEn", "nameInternal"].iter()
-            .find_map(|key| raw[*key].as_str().filter(|v| !v.is_empty())).unwrap_or(path).to_lowercase();
+        let family = loadout::mod_family(data, raw);
         Self { raw, path, family, rank, drain: (raw["baseDrain"].as_i64().unwrap_or(0) + rank as i64).max(0),
             elemental: elemental(&effects), effects, skipped, reserved: false, set: loadout::set_key(&raw["modSet"]) }
     }
@@ -73,7 +72,7 @@ pub(super) fn candidates<'a>(data: &'a EngineData, catalog: &SimCatalog, req: &R
                 super::super::mod_runtime::double_tap(raw, raw["maxRank"].as_u64().unwrap_or(0)).is_none()) {
             continue;
         }
-        let mut card = Card::new(raw, raw["maxRank"].as_u64().unwrap_or(0), req);
+        let mut card = Card::new(data, raw, raw["maxRank"].as_u64().unwrap_or(0), req);
         let active = card.effects.iter().any(|e| panel_effect(&e.upgrade))
             || rows(&raw["conditionalEffects"]).iter().any(|c| {
                 (loadout::combo_gate(c) || weapon::condition_kind(c) == Some("on-glaive-throw"))
@@ -157,7 +156,7 @@ impl Riven {
 
 pub(super) fn utility<'a>(data: &'a EngineData, req: &Request<'_>, row: &Value, rank: u64) -> Option<Card<'a>> {
     if row["catalogJoined"] != true { return None; }
-    data.mods.get(text(&row["path"])).map(|raw| Card::new(raw, rank, req))
+    data.mods.get(text(&row["path"])).map(|raw| Card::new(data, raw, rank, req))
 }
 
 pub(super) fn utility_fits(data: &EngineData, req: &Request<'_>, row: &Value) -> bool {

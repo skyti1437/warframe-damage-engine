@@ -17,8 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PLATFORMS = ("darwin-arm64", "linux-x86_64", "linux-arm64")
 BINARY = "wfcore-server"
 RUNTIME = "rust-standalone"
-FINGERPRINT = "535ed49f5a51149d"
-RUNTIME_DIGEST = "3ea749df5c3de728"
+LEGACY_FINGERPRINT = "535ed49f5a51149d"
+RUNTIME_DIGEST = "39115f965284e1b8"
+FINGERPRINT = RUNTIME_DIGEST
 DATA_VERSION = "2026.08.13.13.24"
 UPSTREAM = "d62e4ae56387e241d512dcf9176f3bfd3d426de7"
 LEGACY_BUNDLE = ROOT / "downloads" / "portable-runtime-mac-arm64.zip"
@@ -51,7 +52,7 @@ def frozen_data_hashes():
     with zipfile.ZipFile(LEGACY_BUNDLE) as archive:
         legacy = json.loads(archive.read(MANIFEST))
     identity = (legacy["upstream"], legacy["dataVersion"], legacy["fingerprint"])
-    if identity != (UPSTREAM, DATA_VERSION, FINGERPRINT):
+    if identity != (UPSTREAM, DATA_VERSION, LEGACY_FINGERPRINT):
         raise ValueError("旧运行包的冻结身份不符")
 
     names = legacy["upstreamFiles"]

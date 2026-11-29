@@ -24,6 +24,16 @@ pub(super) fn compatible(card: &Value, weapon: &Value) -> bool {
     (!truth(&card["compatibilityTags"]) || matches(&card["compatibilityTags"])) && !matches(&card["incompatibilityTags"])
 }
 
+pub(super) fn mod_family(data: &EngineData, card: &Value) -> String {
+    let path = text(&card["path"]);
+    if let Some(family) = data.rules.mod_families["families"][path].as_str().filter(|v| !v.is_empty()) {
+        return format!("native:{}", family.to_ascii_lowercase());
+    }
+    let name = ["modFamily", "nameTag", "nameEn", "nameInternal"].into_iter()
+        .find_map(|key| card[key].as_str().filter(|v| !v.is_empty())).unwrap_or(path);
+    format!("legacy:{}", name.to_lowercase())
+}
+
 pub(super) fn ranked(raw: &Value, max: u64, label: &str) -> SimResult<u64> {
     if raw.is_null() { return Ok(max); }
     raw.as_u64().filter(|v| *v <= max).ok_or_else(|| format!("{label} 必须为 0 到 {max} 之间的整数"))
@@ -131,15 +141,15 @@ impl<'a> Loadout<'a> {
             let raw = data.mods.get(path).ok_or("MOD 缺少导出记录")?;
             if truth(&raw["catalogExclusion"]) { return Err("MOD 阶级未发布".into()); }
             if !item["setPieces"].is_null() { return Err("套装件数由已装备 MOD 推导".into()); }
-            let family = ["modFamily", "nameTag", "nameEn", "nameInternal", "path"].into_iter()
-                .find_map(|key| meta[key].as_str().filter(|v| !v.is_empty())).unwrap_or(path);
-            let key = (family.to_lowercase(), text(&meta["compatibility"]).to_lowercase());
-            if families.insert(key, path).is_some_and(|old| old != path) { return Err("同一 MOD 家族的不同卡片互斥".into()); }
+            let compatible = compatible(raw, req.weapon);
+            if compatible && families.insert(mod_family(data, raw), path).is_some_and(|old| old != path) {
+                return Err("同一 MOD 家族的不同卡片互斥".into());
+            }
             let rank = ranked(&item["rank"], raw["maxRank"].as_u64().unwrap_or(0), "MOD 等级")?;
             let explicit_slot = item.get("slot").is_some();
             let slot = if explicit_slot { item["slot"].as_u64().filter(|v| *v < req.slot_count as u64)
                 .ok_or("MOD 槽位超出范围")? as usize } else { index };
-            cards.push(Card { raw, rank, compatible: compatible(raw, req.weapon), slot, explicit_slot, meta: Some(meta) });
+            cards.push(Card { raw, rank, compatible, slot, explicit_slot, meta: Some(meta) });
         }
         let mut exilus = Value::Null;
         let mut notes = Vec::new();
@@ -161,7 +171,11 @@ impl<'a> Loadout<'a> {
             let fits = meta["slotKind"] == expected && if joined { raw.is_some_and(|m| compatible(m, req.weapon)) }
                 else { expected == "melee" && meta["sourceKind"] == "tennokai" };
             if fits && joined {
-                cards.push(Card { raw: raw.unwrap(), rank, compatible: true, slot: req.slot_count, explicit_slot: true, meta: None });
+                let raw = raw.unwrap();
+                if families.contains_key(&mod_family(data, raw)) {
+                    return Err("功能槽 MOD 与已装备 MOD 家族互斥".into());
+                }
+                cards.push(Card { raw, rank, compatible: true, slot: req.slot_count, explicit_slot: true, meta: None });
                 slots.push(polarity(&req.exilus_polarity));
                 polarity_source = "payload";
             } else if fits {

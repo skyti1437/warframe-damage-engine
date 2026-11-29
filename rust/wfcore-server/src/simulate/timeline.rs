@@ -64,6 +64,8 @@ struct Provider<'a> {
     duplicate: Option<(f64, f64)>,
     exact_co_count: bool,
     initial_magnetic_stacks: usize,
+    beam_ramps: [replay::BeamRampSpec; 2],
+    pellet_spool: Option<replay::PelletSpoolSpec>,
     views: RefCell<Views>,
 }
 
@@ -291,6 +293,12 @@ impl ReplayProvider for Provider<'_> {
 
     fn initial_magnetic_stacks(&self) -> usize { self.initial_magnetic_stacks }
 
+    fn beam_ramp(&self, form: &str) -> Option<replay::BeamRampSpec> {
+        Some(self.beam_ramps[usize::from(form != "base")])
+    }
+
+    fn pellet_spool(&self) -> Option<replay::PelletSpoolSpec> { self.pellet_spool }
+
     fn melee_starting_tier(&self) -> u64 { self.weapon.req.scenario.combo }
 
     fn hit_spec(&self, id: i64, types: &mut Types) -> ReplayResult<replay::HitSpec> {
@@ -358,6 +366,51 @@ fn floor(profile: &Value, co: &Value) -> f64 {
         "ignis" | "ignis_wraith" => 0.35, "phage" => 0.70,
         "phantasma" | "phantasma_prime" => 0.15, _ => 0.20,
     }
+}
+
+fn calibrated_beam(weapon: &Weapon<'_>, index: usize) -> replay::BeamRampSpec {
+    let name = text(&weapon.req.weapon["nameEn"]);
+    let co = &weapon.reference["coProfiles"][weapon.path][index.to_string()];
+    let mut spec = replay::BeamRampSpec { floor: floor(weapon.profile(index), co),
+        rise: 0.6, hold: 0.8, decay: 1.2, per_target: true };
+    match name {
+        "Phantasma" | "Phantasma Prime" => spec.floor = 0.02,
+        "Amprex" | "Ignis" | "Ignis Wraith" | "Nukor" | "Kuva Nukor" | "Glaxion"
+        | "Glaxion Vandal" | "Tenet Glaxion" | "Cycron" | "Tenet Cycron" | "Spectra"
+        | "Spectra Vandal" | "Quanta" | "Quanta Vandal" | "Ocucor" => spec.floor = 0.2,
+        "Furis" | "MK1-Furis" if index != 0 => spec.floor = 1.0,
+        "Convectrix" => spec.floor = if index == 0 { 0.6 } else { 0.8 },
+        "Embolist" => spec.floor = 0.3,
+        "Phage" => spec.floor = 0.7,
+        "Basmu" if index != 0 => { spec.rise = 0.5; spec.decay = 1.0; }
+        "Panthera" | "Panthera Prime" if index != 0 => {
+            spec.floor = 0.1; spec.rise = 0.8; spec.hold = 0.0; spec.decay = 0.0;
+            spec.per_target = false;
+        }
+        "Tenet Quanta" => {
+            spec.floor = 0.5; spec.rise = 1.0; spec.hold = 2.0; spec.decay = 2.0;
+        }
+        "Tazicor" => spec.per_target = false,
+        _ => {}
+    }
+    spec
+}
+
+// 参数来自 WFSim 4c2346b2 的四个弹丸起转档案。冻结导出保存的是单弹丸面板。
+fn pellet_spool(weapon: &Weapon<'_>, mode: usize) -> Option<replay::PelletSpoolSpec> {
+    if mode != 0 { return None; }
+    use replay::RateSpoolSpec::{Native, Reference};
+    let native = |maximum, source_rpm| Native { start: 0.2, end: 1.0, maximum,
+        source_rpm, source_rate: num(&weapon.modes[0]["fireRate"]) };
+    let (maximum, spindown, cadence) = match weapon.path {
+        "/Lotus/Weapons/Grineer/KuvaLich/LongGuns/Kohm/KuvaKohm" =>
+            (12, 2.0, Reference { start: 0.2, end: 1.0, over: 4.0 }),
+        "/Lotus/Weapons/Grineer/LongGuns/GrnSpark/GrnSparkRifle" => (12, 1.5, native(8, 220.0)),
+        "/Lotus/Weapons/Grineer/Pistols/GrnKohmPistol/GrnKohmPistol" => (5, 2.0, native(5, 300.0)),
+        "/Lotus/Weapons/Grineer/Pistols/GrnDWUniques/GrnTwinKohmaks" => (5, 2.0, native(20, 400.0)),
+        _ => return None,
+    };
+    Some(replay::PelletSpoolSpec { maximum, initial: 1, ammo_divisor: 3, spindown, cadence })
 }
 
 pub(super) fn calculate(weapon: &Weapon<'_>, evolution: &Evolution, fields: &ModdedFields,
@@ -448,7 +501,9 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
         || fields.proc_duration_types.iter().any(|(_, scale)| *scale <= 0.0);
     let exact_co_count = schedule.is_none() && zero_duration;
     let provider = Provider { weapon, evolution, effects, schedule, duplicate, exact_co_count,
-        initial_magnetic_stacks: defenses.magnetic as usize, views: RefCell::new(Views::default()) };
+        initial_magnetic_stacks: defenses.magnetic as usize,
+        beam_ramps: [calibrated_beam(weapon, 0), calibrated_beam(weapon, req.mode)],
+        pellet_spool: pellet_spool(weapon, req.mode), views: RefCell::new(Views::default()) };
     let (initial, _) = provider.view(if schedule.is_some() { 0 } else { req.mode }, false, &initial_stacks, false, false, 0.0)?;
     let tier_keys: Vec<_> = effects.tier_terms.iter().enumerate()
         .map(|(i, (key, cap, _))| (effects.sources.len() + i, key.clone(), *cap)).collect();
@@ -460,7 +515,7 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
     let melee_rate = schedule.map(|_| provider.views.borrow().packets[initial].fields.fire_rate.f());
     let battery = &profile["battery"];
     let shell = profile;
-    let rate_spool = (req.mode == 0 && !is_incarnon).then(|| profile.get("fireRateSpool")).flatten().map(|profile| {
+    let rate_spool = (provider.pellet_spool.is_none() && req.mode == 0 && !is_incarnon).then(|| profile.get("fireRateSpool")).flatten().map(|profile| {
         let start = profile["start"].as_f64().unwrap_or(1.0);
         let end = profile["end"].as_f64().unwrap_or(1.0);
         if let Some(maximum) = profile["nativeMaxShots"].as_u64().filter(|&n| n > 0) {
@@ -617,10 +672,11 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
             "magnetic-break-ordinary-electric-source-context", "electric-gas-adjacent-count-arrival",
             "gas-mixed-duration-cumulative-newer-rank", "spread-hit-loss-not-modeled",
         ];
-        if let Some(spool) = rate_spool {
-            if matches!(spool, replay::RateSpoolSpec::Reference { .. }) {
-                limitations.push("fire-rate-spool-reference-transcribed");
-            }
+        let pellet_spool = provider.pellet_spool;
+        if matches!(rate_spool.or(pellet_spool.map(|spool| spool.cadence)), Some(replay::RateSpoolSpec::Reference { .. })) {
+            limitations.push("fire-rate-spool-reference-transcribed");
+        }
+        if rate_spool.is_some() {
             limitations.push("fire-rate-spool-resets-on-any-pause");
         }
         if enervate_card.is_some() { limitations.extend(arcane_status::ENERVATE_ASSUMPTIONS); }
@@ -659,7 +715,7 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
             }
         }).collect();
         let enemy = target.record;
-        json!({"shots": output.attacks, "transforms": details.transforms, "reloads": details.reloads,
+        let mut result = json!({"shots": output.attacks, "transforms": details.transforms, "reloads": details.reloads,
             "syndicateEvents": details.syndicate_events.into_iter().map(|(time, name, damage)|
                 json!({"time": time, "name": name, "damage": damage})).collect::<Vec<_>>(),
             "syndicateWindow": output.totals[3], "limitations": limitations, "unsupported": unsupported,
@@ -678,7 +734,14 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
                 "sourcePolicy": "weapon-status-only-no-script-link-dot-recursion"})), "triggerPolicy": req.scenario.policy,
             "context": {"enemyPath": enemy["path"], "enemyName": if truth(&enemy["nameZh"]) { &enemy["nameZh"] } else { &enemy["nameEn"] },
                 "level": level, "steelPath": steel, "enhancements": enhancements},
-        })
+        });
+        if !details.spool_events.is_empty() {
+            result["spool"] = json!(details.spool_events.into_iter().map(|event| json!({
+                "time": event.time, "pellets": event.pellets, "multishot": event.multishot,
+                "fireRate": event.fire_rate, "ammoCost": event.ammo_cost
+            })).collect::<Vec<_>>());
+        }
+        result
     };
     if let Some(outputs) = branches {
         let branches: Vec<_> = outputs.into_iter().map(serialize).collect();

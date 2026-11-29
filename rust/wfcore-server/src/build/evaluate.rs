@@ -277,6 +277,9 @@ impl Evaluator<'_> {
 
     fn score_uncached(&self, selected: &[usize], riven_slot: Option<usize>, special: Option<&Card<'_>>,
         metric: Metric<'_>, element: Option<&str>) -> SimResult<Option<f64>> {
+        if special.is_some_and(|card| selected.iter().any(|&index| self.cards[index].family == card.family)) {
+            return Ok(None);
+        }
         let req = self.req;
         let weapon = self.weapon.with_request(req);
         let (effects, skipped) = self.terms(selected, riven_slot, special, true);

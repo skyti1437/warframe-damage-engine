@@ -119,6 +119,19 @@ fn loop_rate(segments: &[Segment]) -> f64 {
     if seconds > 0.0 { damage / seconds } else { 0.0 }
 }
 
+pub(super) fn initial_combo(reference: &Value, weapon: &Value) -> f64 {
+    num(&record(reference, weapon)["combo"]["initial"])
+}
+
+pub(super) fn max_starting_tier(reference: &Value, weapon: &Value) -> u64 {
+    let row = record(reference, weapon);
+    let combo = &row["combo"];
+    let base = nonzero(&combo["baseHits"], 20.0);
+    let step = nonzero(&combo["tierStep"], base);
+    let cap = nonzero(&combo["cap"], 220.0);
+    1 + ((cap - base) / step).max(0.0).floor() as u64
+}
+
 fn record<'a>(reference: &'a Value, weapon: &Value) -> Cow<'a, Value> {
     let base = &reference["weapons"][weapon["meleePath"].as_str().unwrap_or(text(&weapon["path"]))];
     let hand = &reference["zaws"][text(&weapon["zawStrike"])][text(&weapon["zawHanded"])];

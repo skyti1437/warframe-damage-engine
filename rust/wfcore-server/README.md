@@ -16,7 +16,9 @@ python3 tools/package_rust_bundle.py --verify
 
 部署时解包并按 `manifest.json` 的 `upstreamFiles` 从固定上游提交取回 42 个数据文件，保留相对路径并逐个核对 `files` 中的 SHA-256。确保 `wfcore-server` 权限为 `0755`，在解包目录运行 `./wfcore-server --probe` 或 `./wfcore-server --port 8765`。运行进程只需要本机二进制和数据文件。
 
-冻结数据与内置规则的 FNV-1a 摘要为 `3ea749df5c3de728`，对应已发布评分指纹 `535ed49f5a51149d`。`--probe`、`/api/health` 和 `/api/analyze` 复用此评分指纹。加载的输入字节发生变化，且摘要未命中兼容表时，服务返回新的原始摘要。
+第一期单武器评分算法版本、冻结数据与内置规则共同计算 FNV-1a 指纹。本候选的摘要和评分指纹均为 `39115f965284e1b8`。`--probe`、`/api/health` 和 `/api/analyze` 使用同一个指纹。历史发行包的评分指纹为 `535ed49f5a51149d`。
+
+寇恩系模拟的 `benchmarkTimeline.spool` 记录前 512 次开火的时间、基础弹丸数、有效多重、射速和弹耗。
 
 Rust 在启动时应用快照修正、合并条目、计算公开标记并序列化目录。`--dump-catalog` 输出与 HTTP 共用的目录缓存，供禁止监听端口的环境对拍。`EngineData` 保留路径索引与战斗输入，后续计算路由可复用。
 
@@ -40,7 +42,9 @@ Rust 在启动时应用快照修正、合并条目、计算公开标记并序列
 
 配卡与模拟共享磁力破盾回放。`magnetic_weakness.json` 保留 WFSim `27f4b19fa3` 的原始武器弱点标量，来源与 Python 参考实现相同。更新快照或补丁时应重新对拍上述规则。
 
-`fire_rate_spool.json` 保留 Python 参考的射速预热档案及其来源标识。回放由共享的 `wfcore-lib` 执行。
+`fire_rate_spool.json` 保留 Python 参考的射速预热档案及其来源标识。寇恩系的弹丸起转、耗弹和停火衰减取自 WFSim `4c2346b2`，由共享的 `wfcore-lib` 回放。
+
+`mod_families.json` 保存上游武器配卡仓 `86be5a08` 的原生 MOD 家族索引、原始文件路径及 SHA-256。固定配装与搜索共用此索引。
 
 ## HTTP 传输
 

@@ -1,5 +1,6 @@
 """逐字段验收纯 Rust 模拟，以及 HTTP 与批处理共用的校验。"""
 
+import copy
 import errno
 from itertools import islice
 import json
@@ -7,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from tests.test_phase2a_server import (
     CONTENT_TYPE, GOLDEN, ROOT, SERVER, TIMEOUT, free_port, ready_server, request,
@@ -42,6 +44,21 @@ GOLDEN_IDS = (
     "simulate-glaive-detonation",
     "simulate-burston-loadout",
 )
+
+
+def standalone_simulate_response(entry):
+    """只叠加托里德射线预热影响的字段，保留冻结版回执。"""
+    expected = entry["expected"]["response"]
+    if entry["id"] != "simulate-torid-cycle":
+        return expected
+    expected = copy.deepcopy(expected)
+    delta = json.loads(GOLDEN.with_name("phase1_torid_beam_delta.json").read_text(encoding="utf-8"))
+    for path, value in delta:
+        parent = expected
+        for key in path[:-1]:
+            parent = parent[key]
+        parent[path[-1]] = value
+    return expected
 
 
 class Phase2bSimulateTests(unittest.TestCase):
@@ -207,6 +224,97 @@ class Phase2bSimulateTests(unittest.TestCase):
                     self.assertAlmostEqual(lifecycle["unmodeledRemainder"], 0.4)
                     self.assertIn("stug-over-cap-projectile-remainder-unverified", timeline["limitations"])
 
+    def test_beam_center_and_status_snapshot(self):
+        phage = "/Lotus/Weapons/Infested/LongGuns/Tentacluster/InfestedShotgun"
+        phantasma = "/Lotus/Weapons/Tenno/LongGuns/PrimePhantasma/PhantasmaPrimeShotgun"
+        ignis = "/Lotus/Weapons/ClanTech/Chemical/FlameThrowerWraith"
+        common = {"enemy": TARGET, "level": 170, "steelPath": True, "headshotChance": 0,
+                  "enemyEnhancements": {"noOverguard": True}, "windowSeconds": 1}
+        hunter = {"path": f"{MODS}/Sets/Hunter/PrimaryHunterMunitionsMod", "rank": 5}
+        inputs = [(phage, 120, []), (phantasma, 120, []),
+                  (ignis, 0, [hunter]), (ignis, 100, [hunter]), (ignis, 150, [hunter])]
+        cases = [{"id": str(i), "body": {**common, "weapon": weapon, "mods": cards,
+                   "riven": {"stats": [{"code": "S", "value": multishot}]} if multishot else None}}
+                 for i, (weapon, multishot, cards) in enumerate(inputs)]
+        results = self.simulate(cases)
+        self.assertEqual([row["status"] for row in results], [200] * len(inputs), results)
+        phage, phantasma, *ignis = [row["response"] for row in results]
+        self.assertAlmostEqual(phage["moddedStats"]["multishot"], 14.2)
+        self.assertAlmostEqual(phantasma["moddedStats"]["multishot"], 12.0)
+
+        beams = [response["benchmarkTimeline"] for response in ignis]
+        fire_counts = [row["procCounts"]["DT_FIRE"] for row in beams]
+        slash_counts = [row["procCounts"]["DT_SLASH"] for row in beams]
+        seeds = [row["points"][0]["heatSeedPerTick"] for row in beams]
+        self.assertAlmostEqual(fire_counts[0], 2.32, places=6)
+        self.assertAlmostEqual(fire_counts[1] / fire_counts[0], 2.0)
+        self.assertAlmostEqual(fire_counts[2] / fire_counts[0], 2.5)
+        self.assertAlmostEqual(slash_counts[0], 0.408)
+        self.assertAlmostEqual(slash_counts[1], slash_counts[0])
+        self.assertAlmostEqual(slash_counts[2], slash_counts[0])
+        # 前两跳锁定各自的 0.2 + 0.8 * (k / 8 / 0.6)，火种子按 E[M²] 缩放。
+        self.assertAlmostEqual(seeds[0], 5.7326864101767105)
+        self.assertAlmostEqual(seeds[1] / seeds[0], 4.0)
+        self.assertAlmostEqual(seeds[2] / seeds[0], 6.5)
+
+    def test_kohm_spool_spends_ammo_before_reloading(self):
+        common = {"weapon": "/Lotus/Weapons/Grineer/KuvaLich/LongGuns/Kohm/KuvaKohm",
+                  "enemy": TARGET, "level": 170, "steelPath": True, "windowSeconds": 10,
+                  "enemyEnhancements": {"noOverguard": True}}
+        cases = [{"id": "pellets", "body": common},
+                 {"id": "low-ammo", "body": {**common, "riven": {"stats": [
+                     {"code": "L", "value": 93, "negative": True}]}}}]
+        results = self.simulate(cases)
+        self.assertEqual([row["status"] for row in results], [200, 200], results)
+        full, limited = [row["response"]["benchmarkTimeline"] for row in results]
+        self.assertEqual([shot["pellets"] for shot in full["spool"][:12]], list(range(1, 13)))
+        self.assertEqual([shot["ammoCost"] for shot in full["spool"][:12]], [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4])
+        self.assertAlmostEqual(full["spool"][8]["time"], 3.46, places=6)
+        self.assertEqual(limited["reloads"], 2)
+        self.assertEqual([shot["pellets"] for shot in limited["spool"][:9]], [*range(1, 9), 1])
+        self.assertTrue(all(point["ammo"] >= 0 for point in limited["points"]))
+
+    def test_innate_initial_combo_and_venka_top_tier(self):
+        common = {"enemy": TARGET, "windowSeconds": 3}
+        native = [
+            (FRAGOR, 30),
+            ("/Lotus/Weapons/Tenno/Melee/Fist/FuraxWraith", 20),
+            ("/Lotus/Weapons/Syndicates/CephalonSuda/Melee/CSHeliocor", 20),
+        ]
+        cases = [{"id": weapon, "body": {**common, "weapon": weapon, "combatState": {"meleeRoute": "combo"}}}
+                 for weapon, _ in native]
+        venka = "/Lotus/Weapons/Tenno/Melee/PrimeVenKa/PrimeVenkaClaws"
+        cases.extend([
+            {"id": "stacked", "body": {**common, "weapon": FRAGOR, "heavyAttack": True, "mods": [
+                {"path": f"{MODS}/Melee/DualStat/CorruptedHeavyDamageChargeSpeedMod", "rank": 3}]}},
+            {"id": "top", "body": {**common, "weapon": venka, "heavyAttack": True, "comboTier": 12}},
+            {"id": "invalid", "body": {**common, "weapon": venka, "comboTier": 13}},
+        ])
+        results = self.simulate(cases)
+        self.assertEqual([row["status"] for row in results], [200] * 5 + [422], results)
+        events = [row["response"]["benchmarkTimeline"]["melee"]["events"][0] for row in results[:-1]]
+        self.assertEqual([hit["comboBefore"] for hit in events], [30, 20, 20, 60, 240])
+        self.assertEqual([hit["combo"] for hit in events], [33, 23, 23, 0, 0])
+        self.assertEqual([hit["heavyMultiplier"] for hit in events[-2:]], [4, 13])
+
+    def test_native_mod_families_reject_fixed_conflicts(self):
+        options = [
+            ("/Lotus/Weapons/Grineer/LongGuns/GrnFlameSpear/GrnFlameSpear",
+             "DualSource/Rifle/JavlokSwordShieldMod", "Rifle/WeaponClipMaxMod"),
+            ("/Lotus/Weapons/Tenno/Bows/PrimeHuntingBow",
+             "Rifle/BowMultiShotOnHitMod", "Rifle/WeaponFireIterationsMod"),
+        ]
+        cases = []
+        for weapon, left, right in options:
+            for label, cards in (("pair", (left, right)), ("legal", (left, "Rifle/WeaponDamageAmountMod"))):
+                body = {"weapon": weapon, "enemy": TARGET, "windowSeconds": 1,
+                        "mods": [{"path": f"{MODS}/{card}", "rank": 0} for card in cards]}
+                cases.append({"id": label, "body": body})
+        results = self.simulate(cases)
+        self.assertEqual([row["status"] for row in results], [422, 200, 422, 200], results)
+        for row in results[::2]:
+            self.assertIn("同一 MOD 家族", row["response"]["error"]["message"])
+
     def test_phase0_golden(self):
         by_id = {
             case["id"]: case
@@ -221,7 +329,7 @@ class Phase2bSimulateTests(unittest.TestCase):
             with self.subTest(case=row["id"]):
                 expected = by_id[row["id"]]["expected"]
                 self.assertEqual(row["status"], expected["status"], row["response"].get("error"))
-                self.assert_same(expected["response"], row["response"])
+                self.assert_same(standalone_simulate_response(by_id[row["id"]]), row["response"])
 
     def test_live_ranged_parity(self):
         import app
@@ -325,7 +433,19 @@ class Phase2bSimulateTests(unittest.TestCase):
                 "arcanes": [{"path": f"{ARCANES}/Offensive/SecondaryCritOnHit", "rank": 4, "stacks": 7, "uptime": 0.6}],
             }},
         ]
-        self.assert_live_parity(app, cases)
+        from wfarsenal import damage
+
+        innate_terms = damage._innate_terms
+        combo = damage.ModEffect("WEAPON_MELEE_COMBO_INITIAL_BONUS", "ADD", 30.0,
+                                 source_path="test:fragor-prime-initial-combo")
+
+        def reference_terms(path, mode):
+            terms = innate_terms(path, mode)
+            return (*terms, combo) if path == FRAGOR else terms
+
+        # 旧 Python 保持冻结，测试只给它补同一份固有连击输入后逐字段比对。
+        with patch.object(damage, "_innate_terms", side_effect=reference_terms):
+            self.assert_live_parity(app, cases)
 
     def assert_live_parity(self, app, cases):
         results = self.simulate(cases)

@@ -148,6 +148,8 @@ pub trait ReplayProvider {
 
     fn sequential_gun_hits(&self) -> bool { false }
     fn initial_magnetic_stacks(&self) -> usize { 0 }
+    fn beam_ramp(&self, _form: &str) -> Option<BeamRampSpec> { None }
+    fn pellet_spool(&self) -> Option<PelletSpoolSpec> { None }
     fn melee_starting_tier(&self) -> u64 { 0 }
     fn check_signals(&self) -> ReplayResult<()> {
         Ok(())
@@ -698,6 +700,8 @@ struct Replay<'a> {
     battery: Option<(f64, f64, f64)>,
     spool: Option<SpoolSpec>,
     rate_spool: Option<RateSpoolSpec>,
+    pellet_spool: Option<PelletSpoolSpec>,
+    spool_events: Vec<SpoolEvent>,
     shell: Option<(f64, f64, f64)>,
     shot_combo: Option<ShotCombo>,
     reload_after_every_shot: bool,
@@ -871,6 +875,7 @@ struct Replay<'a> {
     last_round: bool,
     current_time: f64,
     beam_progress: f64,
+    beam_clocks: [BeamClock; 3],
     beam_last: Option<f64>,
     actor_signal: bool,
     actor_signal_used: bool,
@@ -2386,23 +2391,30 @@ impl Replay<'_> {
     }
 
     fn add_procs_scaled(&mut self, st: usize, aim: f64, t: f64, key: PacketKey, scale: f64) -> ReplayResult<()> {
+        self.add_procs_at_ramp(st, aim, t, key, scale, 1.0)
+    }
+
+    fn add_procs_at_ramp(&mut self, st: usize, aim: f64, t: f64, key: PacketKey, scale: f64, ramp: f64) -> ReplayResult<()> {
         let _timer = crate::counters::Timer::start(crate::counters::ADD_PROCS);
         let data = self.packets[&key].clone();
-        if scale == 1.0 {
-            return self.add_procs_data(st, aim, t, &data, true);
+        if scale == 1.0 && ramp == 1.0 {
+            return self.add_procs_data(st, aim, t, &data, true, 1.0);
         }
         let mut scaled = Packet { vector: Vec::new(), procs: data.procs.clone(),
                                   rows: data.rows.clone(), non: data.non.clone() };
         for row in scaled.rows.values_mut() {
             if row.branches.is_empty() {
-                row.seed *= scale;
+                row.seed *= scale * ramp;
                 row.accumulator *= scale;
             } else {
-                for branch in &mut row.branches { branch.landing *= scale; }
+                for branch in &mut row.branches {
+                    branch.seed *= ramp;
+                    branch.landing *= scale;
+                }
             }
         }
-        for value in scaled.non.values_mut() { *value *= scale; }
-        self.add_procs_data(st, aim, t, &scaled, true)
+        for value in scaled.non.values_mut() { *value *= scale * ramp; }
+        self.add_procs_data(st, aim, t, &scaled, true, ramp)
     }
 
     /// `status_arcanes.encumber_roll` 返回射击触发额外异常的概率及合并种子倍率。
@@ -2660,7 +2672,8 @@ impl Replay<'_> {
     }
 
     /// `add_procs` 处理一个伤害包的异常。次要低温等派生异常的 `weapon` 为 false，避免重复触发武器回调。
-    fn add_procs_data(&mut self, st: usize, aim: f64, t: f64, data: &Packet, weapon: bool) -> ReplayResult<()> {
+    fn add_procs_data(&mut self, st: usize, aim: f64, t: f64, data: &Packet, weapon: bool,
+                      beam_ramp: f64) -> ReplayResult<()> {
         let generation = self.gen;
         if self.puncture_armor_strip != 0.0 && !self.stats[st].radial_only && weapon {
             let s = &self.stats[st];
@@ -2710,16 +2723,16 @@ impl Replay<'_> {
                     let probed = self.packets[&key].clone();
                     let mut rows = probed.rows.clone();
                     for r in rows.values_mut() {
-                        r.seed *= merged_seed;
-                        for branch in &mut r.branches { branch.seed *= merged_seed; }
+                        r.seed *= merged_seed * beam_ramp;
+                        for branch in &mut r.branches { branch.seed *= merged_seed * beam_ramp; }
                     }
                     let mut non = probed.non.clone();
                     for v in non.values_mut() {
-                        *v *= merged_seed;
+                        *v *= merged_seed * beam_ramp;
                     }
                     let share = weight / pool.len() as f64;
                     let derived = Packet { vector: Vec::new(), procs: pool.iter().map(|&d| (d, share)).collect(), rows, non };
-                    self.add_procs_data(st, aim, t, &derived, false)?;
+                    self.add_procs_data(st, aim, t, &derived, false, 1.0)?;
                 }
             }
         }
@@ -2885,7 +2898,7 @@ impl Replay<'_> {
                 let before = *self.proc_counts.get(&FREEZE).unwrap_or(&0.0);
                 let derived = Packet { vector: Vec::new(), procs: vec![(FREEZE, extra_cold)],
                                        rows: FxIndexMap::default(), non: FxIndexMap::default() };
-                self.add_procs_data(st, aim, t, &derived, false)?;
+                self.add_procs_data(st, aim, t, &derived, false, 1.0)?;
                 self.cryogenic_expected += *self.proc_counts.get(&FREEZE).unwrap_or(&0.0) - before;
             }
         }
@@ -3081,6 +3094,136 @@ struct ProjectileBatch {
 }
 
 #[derive(Clone, Copy)]
+pub struct BeamRampSpec {
+    pub floor: f64,
+    pub rise: f64,
+    pub hold: f64,
+    pub decay: f64,
+    pub per_target: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct BeamClock {
+    progress: f64,
+    last: Option<f64>,
+    generation: i64,
+    suspended: Option<f64>,
+}
+
+impl BeamClock {
+    fn hit(&mut self, spec: BeamRampSpec, time: f64, interval: f64, generation: i64) -> f64 {
+        if spec.per_target && generation != self.generation {
+            self.progress = 0.0;
+            self.last = None;
+        }
+        if let Some(last) = self.last {
+            let idle = time - last - interval;
+            if idle > spec.hold {
+                self.progress = if spec.decay > 0.0 {
+                    (self.progress - (idle - spec.hold) / spec.decay).max(0.0)
+                } else { 0.0 };
+            }
+        }
+        self.progress = if spec.rise > 0.0 { (self.progress + interval / spec.rise).min(1.0) } else { 1.0 };
+        self.last = Some(time);
+        self.generation = generation;
+        spec.floor + (1.0 - spec.floor) * self.progress
+    }
+
+    fn resume(&mut self, time: f64) {
+        if let (Some(last), Some(suspended)) = (&mut self.last, self.suspended.take()) {
+            *last += time - suspended;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct PelletSpoolSpec {
+    pub maximum: u32,
+    pub initial: u32,
+    pub ammo_divisor: u32,
+    pub spindown: f64,
+    pub cadence: RateSpoolSpec,
+}
+
+impl PelletSpoolSpec {
+    fn after_pause(self, shots: f64, delay: f64) -> f64 {
+        if delay <= 1e-9 { return shots; }
+        let span = f64::from((self.maximum - self.initial).max(1));
+        (shots.min(span) - delay * span / self.spindown).max(0.0)
+    }
+
+    fn pellets(self, shots: f64) -> u32 {
+        self.initial.saturating_add(shots.floor() as u32).min(self.maximum)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct SpoolEvent {
+    pub time: f64,
+    pub pellets: u32,
+    pub multishot: f64,
+    pub fire_rate: f64,
+    pub ammo_cost: f64,
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    const RAMP: BeamRampSpec = BeamRampSpec {
+        floor: 0.2, rise: 0.6, hold: 0.8, decay: 1.2, per_target: true,
+    };
+
+    fn check(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-10, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn beam_first_tick_target_and_pause_are_independent() {
+        let mut clock = BeamClock::default();
+        let interval = 0.125;
+        for k in 1..=5 {
+            let progress = (f64::from(k) * interval / 0.6).min(1.0);
+            check(clock.hit(RAMP, f64::from(k) * interval, interval, 0), 0.2 + 0.8 * progress);
+        }
+        check(clock.hit(RAMP, 1.55, interval, 0), 1.0); // 0.8 秒空闲
+        check(clock.hit(RAMP, 3.075, interval, 0), 0.7666666666666667);
+        check(clock.hit(RAMP, 5.2, interval, 0), 0.3666666666666667); // 0.8 + 1.2
+        check(clock.hit(RAMP, 5.325, interval, 1), 0.3666666666666667);
+
+        let shared = BeamRampSpec { per_target: false, ..RAMP };
+        check(clock.hit(shared, 5.45, interval, 2), 0.5333333333333333);
+        let phantasma = BeamRampSpec { floor: 0.02, ..RAMP };
+        check(BeamClock::default().hit(phantasma, 0.0, 1.0 / 12.0, 0), 0.15611111111111112);
+        check(BeamClock::default().hit(phantasma, 0.0, 1.0 / 24.0, 0), 0.08805555555555555);
+    }
+
+    #[test]
+    fn beam_clock_excludes_time_in_the_other_form() {
+        let mut clock = BeamClock::default();
+        for k in 0..5 {
+            clock.hit(RAMP, f64::from(k) * 0.125, 0.125, 0);
+        }
+        clock.suspended = Some(0.625);
+        clock.resume(6.625);
+        check(clock.hit(RAMP, 6.625, 0.125, 0), 1.0);
+        check(clock.hit(RAMP, 6.75, 0.125, 1), 0.3666666666666667);
+    }
+
+    #[test]
+    fn pellet_spool_loses_only_the_time_past_the_next_due_shot() {
+        let spec = PelletSpoolSpec {
+            maximum: 12, initial: 1, ammo_divisor: 3, spindown: 2.0,
+            cadence: RateSpoolSpec::Reference { start: 0.2, end: 1.0, over: 4.0 },
+        };
+        assert_eq!(spec.pellets(spec.after_pause(12.0, 0.0)), 12);
+        assert_eq!(spec.pellets(spec.after_pause(12.0, 1.0)), 6);
+        assert_eq!(spec.pellets(spec.after_pause(12.0, 2.0)), 1);
+    }
+}
+
+#[derive(Clone, Copy)]
 pub struct SpoolSpec {
     pub maximum: f64,
     pub initial: f64,
@@ -3097,12 +3240,12 @@ pub enum RateSpoolSpec {
 }
 
 impl RateSpoolSpec {
-    fn refire(self, rate: f64, cycles: i64) -> (f64, Option<f64>) {
+    fn refire(self, rate: f64, cycles: f64) -> (f64, Option<f64>) {
         match self {
-            Self::Reference { start, end, over } => (rate * (start + (end - start) * pmin(cycles as f64 / over, 1.0)), None),
+            Self::Reference { start, end, over } => (rate * (start + (end - start) * pmin(cycles / over, 1.0)), None),
             Self::Native { start, end, maximum, source_rpm, source_rate } => {
                 // 每次自动射击循环在 REFIRE_WAIT 前推进两次计数。
-                let count = ((cycles + 1) * 2).min(i64::from(maximum));
+                let count = (cycles as u32).saturating_add(1).saturating_mul(2).min(maximum);
                 let rps = (rate * source_rpm / source_rate) as f32 * (1.0_f32 / 60.0_f32);
                 let progress = count as f32 / maximum as f32;
                 let refire = rps * (start + (end - start) * progress);
@@ -3506,7 +3649,8 @@ impl Replay<'_> {
         let mut burst_head_probability = 1.0;
         let mut last_fire_time = f64::NEG_INFINITY;
         let mut spool_shots: i64 = 0;
-        let mut rate_spool_shots: i64 = 0;
+        let mut rate_spool_shots = 0.0;
+        let mut pellet_spool_shots = 0.0;
         let mut rate_spool_due = 0.0;
         let mut events: u64 = 0;
         while let Some(event) = self.heap.pop() {
@@ -3773,7 +3917,7 @@ impl Replay<'_> {
                     self.proc_source = Some(part);
                     if !self.take_with_source_credit(&vector,t,DIRECT,WeakKill::Flag(false),cv2,false,None,false)? {
                         let statuses=self.packets[&raw].clone();
-                        self.add_procs_data(part,0.0,t,&statuses,false)?;
+                        self.add_procs_data(part,0.0,t,&statuses,false,1.0)?;
                     }
                 }
                 Kind::SourceField(token,slot,part,initial)=> {
@@ -3865,6 +4009,7 @@ impl Replay<'_> {
                         self.tap_other = saved;
                     }
                     self.form = next;
+                    self.beam_clocks[next as usize].resume(t);
                     if self.onos.is_some() {
                         self.onos_ticks = 0;
                         self.onos_hits = 0.0;
@@ -3954,9 +4099,11 @@ impl Replay<'_> {
                                 let initial = pmin((pmax(0.0, self.stats[active].initial_combo) as f32).trunc() as f64, spec.cap);
                                 self.melee_count = initial;
                                 let starting_tier = self.provider.melee_starting_tier();
-                                let (active, speed) = if starting_tier > 0 {
+                                if starting_tier > 0 {
                                     let points = spec.base_hits + (starting_tier - 1) as f64 * spec.tier_step;
                                     self.melee_count = pmax(initial, pmin(spec.cap, points));
+                                }
+                                let (active, speed) = if self.melee_count >= spec.base_hits {
                                     let (active, _) = self.model(t)?;
                                     (active, self.stats[active].fire_rate)
                                 } else { (active, speed) };
@@ -4035,6 +4182,7 @@ impl Replay<'_> {
                                 let m = self.stats[active].magazine;
                                 self.shells_owed = pmax(0.0, (m - pmax(self.ammo, 0.0) - 1e-9).ceil());
                             }
+                            self.beam_clocks[self.form as usize].suspended = Some(t);
                             self.push(t + c.enter * (if c.kill_charged { 1.0 } else { self.stats[active].transform_time_scale }), Kind::Transform(INCARNON), None);
                             continue;
                         }
@@ -4091,12 +4239,23 @@ impl Replay<'_> {
                             }
                         }
                     }
+                    let pellet_shot = self.pellet_spool.map(|spool| {
+                        let steps = spool.after_pause(pellet_spool_shots, t - rate_spool_due);
+                        let pellets = spool.pellets(steps);
+                        let cost = ammo_cost * f64::from(pellets.div_ceil(spool.ammo_divisor));
+                        (spool, steps, pellets, cost)
+                    });
                     let reserved_primary = self.stats[active].quanta.map_or(0.0, |q| q.0);
-                    let insufficient = self.stats[active].requires_full_ammo
-                        && self.ammo + 1e-9 < pmax(ammo_cost + reserved_primary, 0.0);
+                    let insufficient = if let Some((_, _, _, cost)) = pellet_shot {
+                        self.ammo + 1e-9 < cost
+                    } else {
+                        self.stats[active].requires_full_ammo
+                            && self.ammo + 1e-9 < pmax(ammo_cost + reserved_primary, 0.0)
+                    };
                     // 仅当无法开火时才装填，免费射击在空仓时可以继续。
                     if ((self.ammo <= 1e-9 && ammo_cost > 1e-9) || insufficient) && magazine > 0.0 {
                         if let (Some(c), INCARNON) = (self.cycle, self.form) {
+                            self.beam_clocks[self.form as usize].suspended = Some(t);
                             self.push(t + c.exit * (if c.kill_charged { 1.0 } else { self.stats[active].transform_time_scale }), Kind::Transform(BASE), None);
                             continue;
                         }
@@ -4242,12 +4401,25 @@ impl Replay<'_> {
                         spool_shots += 1;
                     }
                     let mut native_refire_delay = None;
-                    if let (Some(spool), true) = (self.rate_spool, self.form != INCARNON) {
+                    if let Some((spool, steps, pellets, cost)) = pellet_shot {
+                        (speed, native_refire_delay) = spool.cadence.refire(speed, steps);
+                        active = self.derive(active, 54, f64::from(pellets), |v| {
+                            v.multishot *= f64::from(pellets);
+                            v.core.multishot = v.multishot;
+                            v.ammo_cost = cost;
+                        });
+                        // 射速使用同一连续发数，直到该武器的射速也到顶。
+                        pellet_spool_shots = steps + 1.0;
+                        if self.timeline.is_some() && self.spool_events.len() < 512 {
+                            self.spool_events.push(SpoolEvent { time: t, pellets, multishot: self.stats[active].multishot,
+                                fire_rate: speed, ammo_cost: cost });
+                        }
+                    } else if let (Some(spool), true) = (self.rate_spool, self.form != INCARNON) {
                         if t > rate_spool_due + 1e-9 {
-                            rate_spool_shots = 0;
+                            rate_spool_shots = 0.0;
                         }
                         (speed, native_refire_delay) = spool.refire(speed, rate_spool_shots);
-                        rate_spool_shots += 1;
+                        rate_spool_shots += 1.0;
                     }
                     self.attacks += 1;
                     self.shot_in_progress = true;
@@ -4498,6 +4670,7 @@ impl Replay<'_> {
                         let delayed = ProjectileBatch { damage_factor: 1.0, ..shot };
                         self.push(t + primary_delay, Kind::DelayedAttack(delayed), Some(generation));
                     } else {
+                        let mut proc_ramp = 1.0;
                         let (died, packet) = if shot.sequential && (batch_co || self.may_overkill(shot)?) {
                             hit_count = self.projectile_batch(shot, t)?;
                             settled_projectiles = true;
@@ -4505,9 +4678,13 @@ impl Replay<'_> {
                         } else {
                             let key = self.packet(active, aim)?;
                             let floor = if self.form == BASE { self.beam_floor_base } else { self.beam_floor };
-                            let ramp = match (continuous, floor) {
-                                (true, Some(floor)) => self.beam_tick(t, 1.0 / speed, floor),
-                                _ => 1.0,
+                            let ramp = if !continuous {
+                                1.0
+                            } else if let Some(spec) = self.provider.beam_ramp(form_name(self.form)) {
+                                proc_ramp = self.beam_clocks[self.form as usize].hit(spec, t, 1.0 / speed, self.gen);
+                                proc_ramp
+                            } else {
+                                floor.map_or(1.0, |floor| self.beam_tick(t, 1.0 / speed, floor))
                             };
                             let vector: Vector = self.packets[&key].vector.iter()
                                 .map(|(k, v)| (*k, v * self.damage_rate_multiplier * ramp * sniper_factor)).collect();
@@ -4529,7 +4706,9 @@ impl Replay<'_> {
                             }
                         }
                         if !died {
-                            if let Some(key) = packet { self.add_procs_scaled(active, aim, t, key, sniper_factor)?; }
+                            if let Some(key) = packet {
+                                self.add_procs_at_ramp(active, aim, t, key, sniper_factor, proc_ramp)?;
+                            }
                             if !source_owned_fields.is_empty() && self.gen==generation && self.stats[active].multishot>0.0 {
                                 self.source_field_activations+=1;
                                 if self.source_field_packets.is_empty() {self.source_field_packets=vec![0;source_owned_fields.len()];}
@@ -5052,6 +5231,8 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         battery: input.battery,
         spool: input.spool,
         rate_spool: input.rate_spool,
+        pellet_spool: provider.pellet_spool(),
+        spool_events: Vec::new(),
         shell: input.shell,
         shot_combo: input.shot_combo,
         reload_after_every_shot: input.reload_after_every_shot,
@@ -5211,6 +5392,7 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         last_round: false,
         current_time: 0.0,
         beam_progress: 0.0,
+        beam_clocks: [BeamClock::default(); 3],
         beam_last: None,
         actor_signal: false,
         actor_signal_used: false,
@@ -5401,6 +5583,7 @@ pub struct TrajectoryDetails {
     pub life_curve: Option<LifeCurve>,
     pub projectiles: Option<(f64, f64, i64, i64, i64)>,
     pub projectile_events: Vec<stackable::Event>,
+    pub spool_events: Vec<SpoolEvent>,
     pub unmodeled_projectile_remainder: f64,
     pub mines: (i64, f64, f64, i64),
     pub field_duration: (i64, bool),
@@ -5472,6 +5655,7 @@ fn run_trajectory(input: TrajectoryInput, provider: &dyn ReplayProvider, step: O
             projectiles: replay.projectiles.as_ref().map(|p| (p.deployed, p.merged, p.explosions, p.singularities, p.child_projectiles)),
             unmodeled_projectile_remainder: replay.projectiles.as_ref().map_or(0.0, |p| p.unmodeled_remainder),
             projectile_events: replay.projectiles.and_then(|p| p.events).unwrap_or_default(),
+            spool_events: replay.spool_events,
             mines: (replay.detonations, pending, replay.waiting_mines, replay.mine_overflows),
             field_duration: (replay.field_duration_used, replay.field_duration_ready),
             enervate_sample: replay.enervate.as_ref().map(Enervate::sample),

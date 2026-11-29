@@ -9,6 +9,7 @@ any of it.
 | Project code | everything not listed below | `AGPL-3.0-only` (see `LICENSE`) |
 | Code and rules derived from WFSim | engine modules listed in [WFSim](#wfsim) | WFSim by magenie33, `AGPL-3.0-or-later`; distributed here under AGPL-3.0 |
 | Data imported from WFSim | `data/mechanics/combat-reference.json`, `sniper-mechanics.json`, `battery-profiles.json`, parts of `data/weapon_mechanics_overrides.json` | game facts, credited to WFSim |
+| Native MOD family index | `rust/wfcore-server/compat/mod_families.json` | Warframe game data, sourced from [warframe-weapon-loadout-build](https://github.com/superexboom/warframe-weapon-loadout-build/blob/86be5a0831df1b683d9fadd7bc85d549b5651c79/data/mechanics/mod-families.json) |
 | WFSim benchmark outputs | `tests/fixtures/*_board_20260926.json` | WFSim, `CC BY-NC-SA 4.0` |
 | WARFRAME Wiki module copy | `data/sources/wiki/stance_data_2026-08-23.lua` | WARFRAME Wiki contributors, `CC BY-NC-SA 3.0` |
 | Game data, text and artwork | `data/export/`, data sidecars, `frontend/assets/`, `tools/archon_frame_source/` | © Digital Extremes Ltd. — no license granted |

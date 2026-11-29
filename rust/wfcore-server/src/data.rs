@@ -22,6 +22,7 @@ pub(crate) struct Rules {
     pub incarnon: Value,
     pub arcanes: Value,
     pub mods: Value,
+    pub mod_families: Value,
     pub factions: Value,
     pub riven: Value,
     pub display: Value,
@@ -41,6 +42,7 @@ impl Rules {
             incarnon: parse("incarnon_details", include_str!("../compat/incarnon_details.json"))?,
             arcanes: parse("arcane_rules", include_str!("../compat/arcane_rules.json"))?,
             mods: parse("mod_rules", include_str!("../compat/mod_rules.json"))?,
+            mod_families: parse("mod_families", include_str!("../compat/mod_families.json"))?,
             factions: parse("factions", include_str!("../compat/factions.json"))?,
             riven: parse("riven_rules", include_str!("../compat/riven_rules.json"))?,
             display: parse("display", include_str!("../compat/display.json"))?,
@@ -395,10 +397,17 @@ pub(crate) fn invalid(message: impl Into<String>) -> Box<dyn Error + Send + Sync
 /// FNV-1a 只用于区分已加载的数据和规则版本。
 struct Fingerprint(u64);
 
+const SCORE_ALGORITHM: &[u8] = b"single-weapon-phase1";
+
 impl Fingerprint {
     fn new() -> Self {
+        Self::with_algorithm(SCORE_ALGORITHM)
+    }
+
+    fn with_algorithm(algorithm: &[u8]) -> Self {
         let mut fingerprint = Self(0xcbf29ce484222325);
         fingerprint.update("wfcore-server", b"phase2a");
+        fingerprint.update("score-algorithm", algorithm);
         fingerprint
     }
 
@@ -421,11 +430,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frozen_data_uses_published_score_fingerprint() {
+    fn frozen_data_uses_candidate_score_fingerprint() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let data = EngineData::load(&root).expect("加载冻结数据");
-        assert_eq!(data.runtime_digest, "3ea749df5c3de728");
-        assert_eq!(data.health().engine_fingerprint, "535ed49f5a51149d");
+        assert_eq!(data.runtime_digest, "39115f965284e1b8");
+        assert_eq!(data.health().engine_fingerprint, "39115f965284e1b8");
+    }
+
+    #[test]
+    fn scoring_algorithm_version_changes_the_fingerprint() {
+        let mut current = Fingerprint::new();
+        let mut other = Fingerprint::with_algorithm(b"single-weapon-phase1-other");
+        for fingerprint in [&mut current, &mut other] {
+            fingerprint.update("test-input", b"{}");
+        }
+        assert_ne!(current.digest(), other.digest());
     }
 
     #[test]

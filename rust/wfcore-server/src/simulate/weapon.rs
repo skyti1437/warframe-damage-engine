@@ -795,6 +795,14 @@ impl<'a> Weapon<'a> {
         let entries: Vec<_> = installed().filter(|effect| effect.upgrade != super::mod_runtime::CONSECUTIVE_DAMAGE)
             .enumerate().map(|(index, effect)| (effect.classify(index, self.req, heavy), effect.value)).collect();
         let mut fields = mods::apply_prepared_mods(prep, &entries, skipped.to_vec(), status_count);
+        if prep.melee {
+            fields.initial_combo += super::melee::initial_combo(&self.data.mechanics["melee-mechanics"], self.req.weapon);
+        }
+        if prep.continuous && prep.innate_multishot > 1.0 && matches!(text(&self.req.weapon["nameEn"]),
+            "Phage" | "Phantasma" | "Phantasma Prime") {
+            // 中心一束独立于多重，只有外围射线取装备后的倍率。
+            fields.multishot = 1.0 + (prep.innate_multishot - 1.0) * (fields.multishot / prep.innate_multishot);
+        }
         if self.req.scenario.spread && !fields.radial_only && !fields.continuous {
             let spread = &self.data.mechanics.get("deferred-spread-profiles").unwrap_or(&Value::Null)["profiles"][self.path];
             if spread["fireMode"] == index {

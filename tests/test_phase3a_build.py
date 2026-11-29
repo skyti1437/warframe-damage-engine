@@ -158,6 +158,22 @@ class Phase3aBuildTests(unittest.TestCase):
                 if case["id"] == "incarnon-tie-prefers-current":
                     self.assertEqual(result["response"]["incarnonChoices"], case["body"]["incarnonChoices"])
 
+    def test_locked_mods_share_the_native_family(self):
+        first = f"{MODS}/DualSource/Rifle/JavlokSwordShieldMod"
+        second = f"{MODS}/Rifle/WeaponClipMaxMod"
+        other = f"{MODS}/Rifle/WeaponDamageAmountMod"
+        common = {"weapon": "/Lotus/Weapons/Grineer/LongGuns/GrnFlameSpear/GrnFlameSpear",
+                  "enemy": TARGET, "windowSeconds": 4, "profile": "fast",
+                  "minFill": 2, "maxFill": 2, "autoExilus": False, "autoIncarnon": False}
+        cases = [{"id": "pair", "body": {**common, "requiredMods": [first, second]}},
+                 {"id": "mixed", "body": {**common, "requiredMods": [first, other]}}]
+        pair, mixed = self.build(cases)
+        self.assertEqual(pair["status"], 422, pair["response"])
+        self.assertEqual(pair["response"]["error"]["code"], "invalid_request")
+        self.assertEqual(mixed["status"], 200, mixed["response"])
+        self.assertEqual({card["path"] for card in mixed["response"]["build"]["mods"]}, {first, other})
+        self.assertGreater(mixed["response"]["build"]["objectiveScore"], 0.0)
+
     def test_request_aliases(self):
         import app
 

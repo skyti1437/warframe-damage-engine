@@ -16,7 +16,7 @@ import zipfile
 
 from tests.test_phase2a_server import BUILD, FINGERPRINT, GOLDEN, HOST, ROOT, SERVER, free_port, ready_server
 from tests.test_phase3b_analyze_matrix import standalone_golden_response
-from tools.package_rust_bundle import native_platform
+from tools.package_rust_bundle import LEGACY_FINGERPRINT, native_platform
 from tools.phase0_benchmark_and_record import differences, request_json, stable_response
 
 
@@ -76,10 +76,11 @@ class Phase4aPackagingTests(unittest.TestCase):
 
         identity = {
             "runtime": "rust-standalone", "binary": "wfcore-server", "platform": self.platform,
-            "fingerprint": FINGERPRINT, "runtimeDigest": "3ea749df5c3de728", "dataVersion": BUILD,
+            "fingerprint": FINGERPRINT, "runtimeDigest": FINGERPRINT, "dataVersion": BUILD,
             "upstream": "d62e4ae56387e241d512dcf9176f3bfd3d426de7",
         }
         metadata = json.loads(self.metadata.read_bytes())
+        self.assertEqual(self.legacy["fingerprint"], LEGACY_FINGERPRINT)
         self.assertEqual(metadata, dict(identity, name=self.bundle.name, sha256=digest, size=size))
         with zipfile.ZipFile(self.bundle) as archive:
             self.assertEqual(archive.namelist(), ZIP_NAMES)
@@ -192,7 +193,7 @@ class Phase4aPackagingTests(unittest.TestCase):
             new_digest = changed["engineFingerprint"]
             self.assertRegex(new_digest, r"\A[0-9a-f]{16}\Z")
             self.assertNotEqual(new_digest, FINGERPRINT)
-            self.assertNotEqual(new_digest, "3ea749df5c3de728")
+            self.assertNotEqual(new_digest, LEGACY_FINGERPRINT)
             self.assertFalse(list(differences(dict(HEALTH, engineFingerprint=new_digest), changed)))
 
 

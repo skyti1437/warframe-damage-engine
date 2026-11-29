@@ -229,13 +229,14 @@ impl<'a> Request<'a> {
         let gauge_heads = boolean(state.and_then(|v| v.get("gaugeChargingHeadshots")), "combatState.gaugeChargingHeadshots")?;
         optional_distance("detonationDelaySeconds")?;
         if let Some(v) = scenario_value("detonationBatchSize") { integer(v, "detonationBatchSize", 1, 8)?; }
+        let combo_max = super::melee::max_starting_tier(&data.mechanics["melee-mechanics"], weapon);
         let scenario = Scenario {
             aiming: boolean(scenario_value("aiming"), "aiming")?,
             cycle: boolean(scenario_value("incarnonCycle"), "incarnonCycle")?,
             heavy: boolean(scenario_value("heavyAttack"), "heavyAttack")?,
             cloaked: boolean(scenario_value("cloaked"), "cloaked")?,
             spread: boolean(scenario_value("modelSpread"), "modelSpread")?,
-            combo: scenario_value("comboTier").map_or(Ok(0), |v| integer(v, "comboTier", 0, 11))?,
+            combo: scenario_value("comboTier").map_or(Ok(0), |v| integer(v, "comboTier", 0, combo_max))?,
             distance: optional_distance("distance")?,
             nearest: optional_distance("nearestEnemyDistance")?,
             policy, gauge_heads, state,

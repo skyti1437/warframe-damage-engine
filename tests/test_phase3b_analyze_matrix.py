@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from tests.test_phase2a_server import CONTENT_TYPE, FINGERPRINT, GOLDEN, HOST, ROOT, SERVER, free_port, ready_server
 from tests.test_phase2b_simulate import ARCANES, BRATON, GLAIVE, ORTHOS, STANCES, TARGET
+from tests.test_phase2b_simulate import standalone_simulate_response
 from tools.phase0_benchmark_and_record import differences, stable_response
 
 
@@ -194,6 +195,7 @@ class Phase3bAnalyzeMatrixTests(unittest.TestCase):
                 with self.subTest(case=entry["id"]):
                     self.assertEqual(result["status"], 200, result["response"])
                     expected = json.loads(json.dumps(app.analyze_payload(entry["body"]), allow_nan=False))
+                    expected["engineFingerprint"] = FINGERPRINT
                     if entry["id"] == "rifle-fatal-curse":
                         # 发行 Python 参考仍以整枪结算。Rust 同枪短暂异常只改变触发时间负词条的重搜。
                         duration_curse = next(row for row in expected["negativeAssessment"] if row["code"] == "3")
@@ -277,6 +279,10 @@ def golden():
 def standalone_golden_response(entry):
     """在冻结发行回执之上校验独立 Rust 本期已确认的评分变化。"""
     expected = entry["expected"]["response"]
+    if entry["path"] == "/api/simulate":
+        return standalone_simulate_response(entry)
+    if entry["path"] in {"/api/health", ANALYZE}:
+        expected = dict(expected, engineFingerprint=FINGERPRINT)
     if entry["id"] != "analyze-burston-riven":
         return expected
     expected = copy.deepcopy(expected)
