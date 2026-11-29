@@ -147,6 +147,7 @@ pub trait ReplayProvider {
     fn supports_co_variants(&self) -> bool { true }
 
     fn sequential_gun_hits(&self) -> bool { false }
+    fn initial_magnetic_stacks(&self) -> usize { 0 }
     fn melee_starting_tier(&self) -> u64 { 0 }
     fn check_signals(&self) -> ReplayResult<()> {
         Ok(())
@@ -857,6 +858,8 @@ struct Replay<'a> {
     proc_counts: FxIndexMap<D, f64>,
     dot_by_type: FxIndexMap<D, f64>,
     magnetic_breaks: Vec<(f64, usize, f64, f64, i64)>,
+    initial_magnetic_stacks: usize,
+    magnetic_preset_until: f64,
     magnetic_proxy: Option<(f32, f32)>,
     magnetic_weakness: Option<f32>,
     magnetic_electric_immune: bool,
@@ -1098,7 +1101,7 @@ impl Replay<'_> {
             return psum(self.blast_procs.iter().map(|&i| self.blasts[i].count));
         }
         if let Some(p) = pooled_index(d) {
-            return self.pooled[p].stats().1;
+            return self.pooled_status_stats(d, p).1;
         }
         let cap = if d == FREEZE && self.pools[0] > 0.0 { 4.0 } else { cap_of(d).unwrap_or(f64::INFINITY) };
         let total = match self.states.get(&d) { Some(r) => psum(r.iter().map(|x| x.1)), None => psum(std::iter::empty()) };
@@ -1200,8 +1203,33 @@ impl Replay<'_> {
         value
     }
 
+    fn seed_magnetic(&mut self, now: f64) {
+        if self.initial_magnetic_stacks == 0 { return; }
+        let until = now + duration_of(MAGNETIC).unwrap();
+        self.magnetic_preset_until = until;
+        // 预叠层属于目标初态，不产生本武器的异常触发事件。
+        self.presence.entry(MAGNETIC).or_default().add(until, 0.0);
+    }
+
+    fn active_magnetic_preset(&self) -> usize {
+        if self.magnetic_preset_until >= self.current_time - 1e-9 {
+            self.initial_magnetic_stacks
+        } else { 0 }
+    }
+
+    fn pooled_status_stats(&mut self, dtype: D, index: usize) -> (f64, f64) {
+        let initial = if dtype == MAGNETIC { self.active_magnetic_preset() } else { 0 };
+        let pool = &mut self.pooled[index];
+        if initial == 0 { return pool.stats(); }
+        let cap = pool.cap;
+        let mean = psum(pool.distribution().iter().enumerate().map(|(layers, &probability)| {
+            (layers + initial).min(cap) as f64 * probability
+        }));
+        (1.0, mean)
+    }
+
     fn vulnerability(&mut self, d: D) -> f64 {
-        let (present, n) = self.pooled[pooled_index(d).unwrap()].stats();
+        let (present, n) = self.pooled_status_stats(d, pooled_index(d).unwrap());
         pmin(1.0 + 0.75 * present + 0.25 * n, 4.25)
     }
 
@@ -2019,11 +2047,20 @@ impl Replay<'_> {
     }
 
     fn magnetic_break(&mut self, t: f64, pool_index: usize, weapon_source: bool) -> ReplayResult<bool> {
-        let dist = self.pooled[pooled_index(MAGNETIC).unwrap()].distribution();
+        let initial = self.active_magnetic_preset();
+        let pool = &mut self.pooled[pooled_index(MAGNETIC).unwrap()];
+        let cap = pool.cap;
+        let mut dist = pool.distribution().clone();
+        if initial != 0 {
+            // 自然叠层使用独立计时。在实际读取时合并，并将所有溢出概率折入满层。
+            let overflow = psum(dist[cap - initial..].iter().copied());
+            dist.copy_within(..cap - initial, initial);
+            dist[..initial].fill(0.0);
+            dist[cap] = overflow;
+        }
         let probability = psum(dist.iter().skip(1).copied());
         if probability <= 0.0 { return Ok(false); }
         let stacks = psum(dist.iter().enumerate().map(|(n, p)| n as f64 * p));
-        let dist = dist.clone();
         let active = match self.proc_source { Some(st)=>st, None=>self.model(t)?.0 };
         let core=&self.stats[active].core;
         let scale=core.duration_scale(ELECTRICITY);
@@ -2277,6 +2314,7 @@ impl Replay<'_> {
         }
         self.tau = None;
         self.presence.clear();
+        self.seed_magnetic(t);
         if let Some(batch) = &mut self.batch_status_absence { batch.clear(); }
         self.attribution.reset();
         self.frozen_until = -1.0;
@@ -5158,6 +5196,8 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         proc_counts: FxIndexMap::default(),
         dot_by_type: FxIndexMap::default(),
         magnetic_breaks: Vec::new(),
+        initial_magnetic_stacks: provider.initial_magnetic_stacks().min(10),
+        magnetic_preset_until: f64::NEG_INFINITY,
         magnetic_proxy: input.magnetic_proxy,
         magnetic_weakness: input.magnetic_weakness,
         magnetic_electric_immune: input.magnetic_electric_immune,
@@ -5201,6 +5241,7 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
                 || s.toggle_on.as_deref() == Some(signal) || s.reset_on.iter().any(|r| r == signal));
     }
     // 先读取初始属性与弹药，再按参考顺序调度事件。
+    replay.seed_magnetic(0.0);
     replay.view(input.initial)?;
     let (active, _) = replay.model(0.0)?;
     replay.ammo = replay.stats[active].magazine;

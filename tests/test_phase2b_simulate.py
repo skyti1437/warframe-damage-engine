@@ -119,6 +119,52 @@ class Phase2bSimulateTests(unittest.TestCase):
             self.assertEqual(timeline["dotWindow"], 0)
             self.assertAlmostEqual(timeline["directWindow"], 34.434744103252875)
 
+    def test_magnetic_preset_activates_break_proc_with_no_natural_mag_stacks(self):
+        nukor = "/Lotus/Weapons/Grineer/KuvaLich/Secondaries/Nukor/KuvaNukor"
+        crewman = "/Lotus/Types/Enemies/Orokin/RifleSpacemanAvatar"
+        laetum = "/Lotus/Weapons/Tenno/Zariman/Pistols/HeavyPistol/ZarimanHeavyPistol"
+        gunner = "/Lotus/Types/Enemies/Orokin/OrokinHeavyFemaleAvatar"
+        cases = []
+        expected = {}
+        for weapon, enemy, level, eximus, base_damage, electric, raw_tick in (
+            (nukor, crewman, 100, False, 480000, 0, 957.5),
+            (laetum, gunner, 50, True, 8500, 0, 3453.5),
+            (laetum, gunner, 50, True, 3200, 165, 9151.775),
+        ):
+            # 用一枪破防，移除普通异常造成的持续伤害和自然叠层。
+            stats = [{"code": "D", "value": base_damage},
+                     {"code": "R", "value": 99.8, "negative": True},
+                     {"code": "2", "value": 100, "negative": True}]
+            if electric:
+                stats.append({"code": "7", "value": electric})
+            for magnetic in (0, 10):
+                identifier = f"{level}-{electric}-{magnetic}"
+                body = {
+                    "weapon": weapon, "enemy": enemy, "level": level, "steelPath": True,
+                    "headshotChance": 0, "armourStrip": 1.0, "windowSeconds": 5.75, "fireMode": 0,
+                    "enemyEnhancements": {"eximus": eximus, "noOverguard": not eximus, "magneticStacks": magnetic},
+                    "riven": {"rank": 8, "disposition": 1, "slot": 0, "polarity": "AP_ATTACK", "stats": stats},
+                }
+                if eximus:
+                    body["incarnonChoices"] = {"tier2": "2-1", "tier3": "3-1", "tier4": "4-1", "tier5": "5-1"}
+                cases.append({"id": identifier, "body": body})
+                expected[identifier] = (magnetic, raw_tick)
+
+        for result in self.simulate(cases):
+            with self.subTest(case=result["id"]):
+                self.assertEqual(result["status"], 200, result["response"])
+                magnetic, raw_tick = expected[result["id"]]
+                timeline = result["response"]["benchmarkTimeline"]
+                self.assertEqual(timeline["shots"], 1)
+                first = timeline["points"][0]
+                self.assertEqual((first["shield"], first["overguard"]), (0, 0))
+                self.assertEqual(first["stacks"]["magnetic"], magnetic)
+                self.assertEqual(timeline["procCounts"], {"DT_ELECTRICITY": 1} if magnetic else {})
+                dots = [(pt["time"], pt["dotDps"] * 0.25) for pt in timeline["points"] if pt["dotDps"]]
+                self.assertEqual([time for time, _ in dots], [0.25 + i for i in range(6)] if magnetic else [])
+                for _, damage in dots:
+                    self.assertAlmostEqual(damage, raw_tick)
+
     def test_phase0_golden(self):
         by_id = {
             case["id"]: case

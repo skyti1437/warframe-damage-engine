@@ -60,6 +60,7 @@ struct Provider<'a> {
     schedule: Option<&'a Schedule>,
     duplicate: Option<(f64, f64)>,
     exact_co_count: bool,
+    initial_magnetic_stacks: usize,
     views: RefCell<Views>,
 }
 
@@ -223,6 +224,8 @@ impl ReplayProvider for Provider<'_> {
 
     fn sequential_gun_hits(&self) -> bool { true }
 
+    fn initial_magnetic_stacks(&self) -> usize { self.initial_magnetic_stacks }
+
     fn melee_starting_tier(&self) -> u64 { self.weapon.req.scenario.combo }
 
     fn hit_spec(&self, id: i64, types: &mut Types) -> ReplayResult<replay::HitSpec> {
@@ -373,7 +376,7 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
         || fields.proc_duration_types.iter().any(|(_, scale)| *scale <= 0.0);
     let exact_co_count = schedule.is_none() && zero_duration;
     let provider = Provider { weapon, evolution, effects, schedule, duplicate, exact_co_count,
-        views: RefCell::new(Views::default()) };
+        initial_magnetic_stacks: defenses.magnetic as usize, views: RefCell::new(Views::default()) };
     let (initial, _) = provider.view(if schedule.is_some() { 0 } else { req.mode }, false, &initial_stacks, false, false, 0.0)?;
     let tier_keys: Vec<_> = effects.tier_terms.iter().enumerate()
         .map(|(i, (key, cap, _))| (effects.sources.len() + i, key.clone(), *cap)).collect();
