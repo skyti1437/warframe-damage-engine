@@ -210,6 +210,7 @@ pub(super) struct Evolution {
     pub last_multishot: f64,
     pub last_burst: bool,
     pub puncture_strip: f64,
+    pub onos_crit_per_hit: f64,
     pub sources: Vec<Trigger>,
 }
 
@@ -276,7 +277,7 @@ impl Evolution {
     pub fn resolve(data: &EngineData, req: &Request<'_>) -> SimResult<Self> {
         let mut result = Self {
             choices: json!({}), policy: json!({}), effects: Vec::new(), notes: Vec::new(), replay_notes: Vec::new(),
-            last_multishot: 0.0, last_burst: false, puncture_strip: 0.0, sources: Vec::new(),
+            last_multishot: 0.0, last_burst: false, puncture_strip: 0.0, onos_crit_per_hit: 0.0, sources: Vec::new(),
         };
         let incarnon = &req.weapon["incarnon"];
         let tiers = rows(&incarnon["tiers"]);
@@ -392,6 +393,16 @@ impl Evolution {
                 && condition_kind(condition) == Some("proc-DT_PUNCTURE")
         }) {
             self.puncture_strip = 0.2;
+            return;
+        }
+        if path.ends_with("/EntratiWristGunEvoTier4C") && conditions.iter().any(|condition| {
+            let script = &condition["runtimeScripts"]["apply"];
+            script["Script"] == "EntratiWristGunIncarnonCritsForHits.lua"
+                && script["Function"] == "OnApplySubUpgrade"
+                && (num(&script["_critValuePerTarget"]) - 0.05).abs() < 1e-6
+                && script["_maxStacks"] == 50
+        }) {
+            self.onos_crit_per_hit = 0.05;
             return;
         }
         let mut unknown_conditions = false;
@@ -772,7 +783,10 @@ impl<'a> Weapon<'a> {
                 regen, battery["emptyAnimationSeconds"].as_f64(), num(&battery["delayPartialSeconds"]))),
             crit_chance: numeric(&damage["critChance"], Num::F(0.0)),
             crit_multiplier: numeric(&damage["critMultiplier"], Num::F(1.0)),
-            fire_rate: if num(&mode["fireRate"]) == 0.0 { Num::F(0.0) } else { numeric(&mode["fireRate"], Num::F(0.0)) },
+            fire_rate: if index == 2 && profile["onosCharge"].is_object() {
+                Num::F(1.0 / num(&profile["onosCharge"]["postFireSeconds"]))
+            } else if num(&mode["fireRate"]) == 0.0 { Num::F(0.0) }
+            else { numeric(&mode["fireRate"], Num::F(0.0)) },
             charge_scales: charge["scalesWithFireRate"].as_bool().unwrap_or(self.req.weapon["slot"] != "arch_gun"),
             charge_seconds: num(&charge["seconds"]), bow_draw: if truth(&profile["bow"]) { Some(num(&profile["drawSeconds"])) } else { None },
             continuous, radial_only: radial,
@@ -795,6 +809,9 @@ impl<'a> Weapon<'a> {
         let entries: Vec<_> = installed().filter(|effect| effect.upgrade != super::mod_runtime::CONSECUTIVE_DAMAGE)
             .enumerate().map(|(index, effect)| (effect.classify(index, self.req, heavy), effect.value)).collect();
         let mut fields = mods::apply_prepared_mods(prep, &entries, skipped.to_vec(), status_count);
+        if index == 2 && self.profile(index)["onosCharge"].is_object() {
+            fields.ammo_cost = num(&self.profile(index)["onosCharge"]["powerCost"]);
+        }
         if prep.melee {
             fields.initial_combo += super::melee::initial_combo(&self.data.mechanics["melee-mechanics"], self.req.weapon);
         }

@@ -67,6 +67,7 @@ struct PileEvent {
     kernel: Rc<PileKernel>,
     origin: Option<u8>,
     source: Option<usize>,
+    group: usize,
 }
 
 #[derive(Clone)]
@@ -103,6 +104,11 @@ impl ProcPile {
         self.cached = None;
     }
     pub fn add(&mut self, t: f64, duration: f64, kernel: Rc<PileKernel>, origin: Option<u8>, source: Option<usize>) -> Option<(f64, u64)> {
+        self.add_group(t, duration, kernel, origin, source, 0)
+    }
+
+    pub fn add_group(&mut self, t: f64, duration: f64, kernel: Rc<PileKernel>, origin: Option<u8>,
+                     source: Option<usize>, group: usize) -> Option<(f64, u64)> {
         if duration <= 0.0 || !kernel.rows.iter().any(|r| r.values[0] > 0.0 && r.count > 0) { return None; }
         let schedule = if self.next.is_none() {
             self.next = Some(t);
@@ -111,7 +117,7 @@ impl ProcPile {
         } else { None };
         let end = self.next.unwrap() + (ceil_i(duration - 1e-9).max(1) as f64) - 1.0;
         self.low_count += usize::from(!kernel.low.is_empty());
-        self.events.push(PileEvent { end, kernel, origin, source });
+        self.events.push(PileEvent { end, kernel, origin, source, group });
         self.cached = None;
         schedule
     }
@@ -226,13 +232,119 @@ impl ProcPile {
         Some([1, 2].map(|i| psum(dp.iter().filter(|((_, _, paid), _)| *paid)
             .map(|((_, bits, _), v)| (0.5 - f64::from_bits(*bits)) * v[i]))))
     }
-    pub fn tick(&mut self, t: f64, token: u64) -> Option<PileTick> {
-        if token != self.token || self.next.is_none() || (t-self.next.unwrap()).abs() > 1e-8 { return None; }
-        let result = self.moments(t);
-        let (_, _, origin, source) = self.cached.unwrap();
+    /// 共享时间轴及毒气总层数。每个开火行为独立选择最后一个仍有效的落点。
+    pub fn grouped_tick(&mut self, t: f64, token: u64) -> (Vec<PileTick>, Option<(f64, u64)>) {
+        if token != self.token || self.next.is_none() || (t - self.next.unwrap()).abs() > 1e-8 {
+            return (Vec::new(), None);
+        }
+        let mut last = BTreeMap::new();
+        for event in self.events.iter().filter(|event| event.end >= t - 1e-9) {
+            last.insert(event.group, (event.origin, event.source));
+        }
+        let ticks = last.into_iter().map(|(group, (origin, source))| {
+            let result = self.group_moments(t, group);
+            PileTick { damage: result[0], weak_damage: result[1], count: result[2], presence: result[3],
+                       origin, source, schedule: None }
+        }).collect();
+        let schedule = self.advance_tick(t);
+        (ticks, schedule)
+    }
+
+    fn group_moments(&mut self, t: f64, group: usize) -> [f64; 4] {
+        let cap = self.cap.unwrap_or(1);
+        let mut dp = [[[0.0; 6]; 2]; 11];
+        dp[0][0][0] = 1.0;
+        for event in self.events.iter().rev().filter(|event| self.cap.is_some() || event.end >= t - 1e-9) {
+            let own = event.group == group && event.end >= t - 1e-9;
+            let mut next = [[[0.0; 6]; 2]; 11];
+            for (k, states) in dp[..=cap].iter().enumerate() {
+                for (has, row) in states.iter().enumerate().filter(|(_, row)| row[0] > 0.0) {
+                    for bucket in &event.kernel.rows {
+                        let [q, b, _, landing, weak, bl, bw, cl, cw] = bucket.values;
+                        let count = bucket.count;
+                        let kept = if self.cap.is_some() { count.min(cap - k) } else { count };
+                        let rank = (k + kept).min(cap);
+                        let mut values = row.map(|v| v * q);
+                        let dest = if own && kept > 0 {
+                            if has == 0 {
+                                values[1] = row[0] * landing;
+                                values[2] = row[0] * weak;
+                                values[3] += row[0] * (kept as f64 * bl + cl);
+                                values[4] += row[0] * (kept as f64 * bw + cw);
+                            } else {
+                                values[3] += row[1] * kept as f64 * b;
+                                values[4] += row[2] * kept as f64 * b;
+                            }
+                            values[5] += row[0] * q * kept as f64;
+                            1
+                        } else { has };
+                        for (cell, value) in next[rank][dest].iter_mut().zip(values) { *cell += value; }
+                    }
+                }
+            }
+            dp = next;
+        }
+        let total = |i: usize| psum(dp[..=cap].iter().map(|states| states[1][i]));
+        let mut result = [total(3), total(4), total(5), total(0)];
+        if self.low_count != 0 {
+            if let Some(correction) = self.group_floor(t, group) {
+                result[0] += correction[0];
+                result[1] += correction[1];
+            } else {
+                self.radial_floor_limited = true;
+            }
+        }
+        result
+    }
+
+    fn group_floor(&self, t: f64, group: usize) -> Option<[f64; 2]> {
+        let mut dp = BTreeMap::from([((0usize, 0u64, false), [1.0, 0.0, 0.0])]);
+        for event in self.events.iter().rev().filter(|event| self.cap.is_some() || event.end >= t - 1e-9) {
+            let mut next = BTreeMap::<_, [f64; 3]>::new();
+            let matching = event.group == group && event.end >= t - 1e-9;
+            for (&(rank, bits, has), &[p, landing, weak]) in &dp {
+                let mut visit = |count: usize, probability: f64, seed: f64, factor: f64, weak_factor: f64| {
+                    if probability <= 0.0 { return; }
+                    let kept = self.cap.map_or(count, |cap| count.min(cap - rank));
+                    let own = matching && kept != 0;
+                    let seed = f64::from_bits(bits) + if own { kept as f64 * seed } else { 0.0 };
+                    if seed >= 0.5 { return; }
+                    let rank = self.cap.map_or(0, |_| rank + kept);
+                    let row = next.entry((rank, seed.to_bits(), has || own)).or_default();
+                    row[0] += p * probability;
+                    if own && !has {
+                        row[1] += p * factor;
+                        row[2] += p * weak_factor;
+                    } else {
+                        row[1] += landing * probability;
+                        row[2] += weak * probability;
+                    }
+                };
+                if matching && self.cap != Some(rank) {
+                    for bucket in &event.kernel.rows {
+                        if bucket.count == 0 { visit(0, bucket.values[0], 0.0, 0.0, 0.0); }
+                    }
+                    for o in &event.kernel.low {
+                        let factor = o.probability * o.landing;
+                        visit(o.count, o.probability, o.seed, factor, if o.weak { factor } else { 0.0 });
+                    }
+                } else {
+                    for bucket in &event.kernel.rows {
+                        visit(bucket.count, bucket.values[0], 0.0, 0.0, 0.0);
+                    }
+                }
+                if next.len() > 4096 { return None; }
+            }
+            dp = next;
+        }
+        Some([1, 2].map(|i| psum(dp.iter().filter(|((_, _, has), _)| *has)
+            .map(|((_, bits, _), value)| (0.5 - f64::from_bits(*bits)) * value[i]))))
+    }
+
+    fn advance_tick(&mut self, t: f64) -> Option<(f64, u64)> {
         self.next = Some(t + 1.0);
-        let oldest = self.events.iter().position(|e| e.end >= t+1.0-1e-9);
-        let schedule = match oldest {
+        let oldest = self.events.iter().position(|e| e.end >= t + 1.0 - 1e-9);
+        match oldest {
             None => { self.reset(); None },
             Some(i) => {
                 self.low_count -= self.events[..i].iter().filter(|e| !e.kernel.low.is_empty()).count();
@@ -240,7 +352,14 @@ impl ProcPile {
                 self.cached = None;
                 Some((t + 1.0, self.token))
             }
-        };
+        }
+    }
+
+    pub fn tick(&mut self, t: f64, token: u64) -> Option<PileTick> {
+        if token != self.token || self.next.is_none() || (t-self.next.unwrap()).abs() > 1e-8 { return None; }
+        let result = self.moments(t);
+        let (_, _, origin, source) = self.cached.unwrap();
+        let schedule = self.advance_tick(t);
         Some(PileTick { damage: result[0], weak_damage: result[1], count: result[2], presence: result[3], origin, source, schedule })
     }
 }

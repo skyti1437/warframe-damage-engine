@@ -151,6 +151,8 @@ pub trait ReplayProvider {
     fn beam_ramp(&self, _form: &str) -> Option<BeamRampSpec> { None }
     fn pellet_spool(&self) -> Option<PelletSpoolSpec> { None }
     fn melee_starting_tier(&self) -> u64 { 0 }
+    fn onos_release_cost(&self) -> Option<f64> { None }
+    fn native_radial_groups(&self) -> bool { false }
     fn check_signals(&self) -> ReplayResult<()> {
         Ok(())
     }
@@ -348,6 +350,8 @@ pub struct Stats {
     pub ammo_pool_multishot_cost: f64,
     pub ammo_pool_damage_bonus: f64,
     pub charge_pool_cost: f64,
+    pub cedo_glaive: bool,
+    pub status_group: Option<usize>,
     /// 异况超量效果组由（操作，值）组成，非空时该视图随活跃状态种数变化。
     pub co_bucket: Vec<(u8, f64)>,
     /// `_co_spec` 用于派生非整数活跃状态数的属性。
@@ -660,6 +664,55 @@ struct EmbeddedEntity {
     alive: bool,
 }
 
+#[derive(Clone, Copy)]
+struct RadialOrigin {
+    mode: u8,
+    part: usize,
+    group: usize,
+}
+
+#[derive(Clone, Copy)]
+struct MagneticArrival {
+    end: f64,
+    absence: f64,
+    count: f64,
+    origin: RadialOrigin,
+}
+
+impl MagneticArrival {
+    // Newest successful stack determines the source. Fold the stack count and
+    // the newest source together so probabilistic arrivals stay correlated.
+    fn partitions(arrivals: &[Self], t: f64, initial: usize, cap: usize, fallback: RadialOrigin)
+        -> Vec<(RadialOrigin, Vec<f64>)> {
+        let mut blank = vec![0.0; cap + 1];
+        blank[initial] = 1.0;
+        let mut branches = FxIndexMap::default();
+        branches.insert(None, (fallback, blank));
+        for apply in arrivals.iter().rev().filter(|row| row.end >= t - 1e-9) {
+            let Some(kernel) = arrival_kernel(apply.absence, apply.count, cap) else { continue; };
+            let mut next = FxIndexMap::default();
+            for (group, (origin, counts)) in branches {
+                for &(n, probability) in &kernel {
+                    let (key, origin) = if n > 0 && group.is_none() {
+                        (Some(apply.origin.group), apply.origin)
+                    } else { (group, origin) };
+                    let (_, target) = next.entry(key).or_insert_with(|| (origin, vec![0.0; cap + 1]));
+                    for (count, weight) in counts.iter().enumerate() {
+                        target[(count + n).min(cap)] += probability * weight;
+                    }
+                }
+            }
+            branches = next;
+        }
+        let mut result: FxIndexMap<usize, (RadialOrigin, Vec<f64>)> = FxIndexMap::default();
+        for (origin, counts) in branches.into_values() {
+            let (_, target) = result.entry(origin.group).or_insert_with(|| (origin, vec![0.0; cap + 1]));
+            for (total, value) in target.iter_mut().zip(counts) { *total += value; }
+        }
+        result.into_values().collect()
+    }
+}
+
 #[derive(Clone)]
 struct Replay<'a> {
     provider: &'a dyn ReplayProvider,
@@ -757,6 +810,8 @@ struct Replay<'a> {
     batch_status_absence: Option<FxIndexMap<D, f64>>,
     projectile_impacts: u64,
     proc_piles: FxIndexMap<D, ProcPile>,
+    native_radial_groups: bool,
+    magnetic_arrivals: Vec<MagneticArrival>,
     dots: Vec<DotInstance>,
     dot_modes: Vec<u8>,
     dot_sources: Vec<usize>,
@@ -818,6 +873,13 @@ struct Replay<'a> {
     onos: Option<(f64, f64, f64)>,
     onos_crits: bool,
     onos_ticks: i64,
+    onos_release_cost: Option<f64>,
+    onos_events: Vec<(f64, bool, f64, f64, f64)>,
+    cedo_state: u64,
+    cedo_element: Option<usize>,
+    cedo_start: usize,
+    cedo_variants: FxHashMap<[u64; 4], usize>,
+    cedo_events: Vec<(f64, String, f64)>,
     onos_hits: f64,
     onos_start: f64,
     onos_condition_hits: f64,
@@ -2051,6 +2113,11 @@ impl Replay<'_> {
         Ok(best)
     }
 
+    fn radial_origin(&self, part: usize) -> RadialOrigin {
+        let mode = self.damage_origin.unwrap_or(self.form);
+        RadialOrigin { mode, part, group: self.stats[part].status_group.unwrap_or(usize::from(mode)) }
+    }
+
     fn magnetic_break(&mut self, t: f64, pool_index: usize, weapon_source: bool) -> ReplayResult<bool> {
         let initial = self.active_magnetic_preset();
         let pool = &mut self.pooled[pooled_index(MAGNETIC).unwrap()];
@@ -2063,10 +2130,19 @@ impl Replay<'_> {
             dist[..initial].fill(0.0);
             dist[cap] = overflow;
         }
+        let active = match self.proc_source { Some(st)=>st, None=>self.model(t)?.0 };
+        let fallback = self.radial_origin(active);
+        let groups = if self.native_radial_groups && !self.magnetic_arrivals.is_empty() {
+            let groups = MagneticArrival::partitions(&self.magnetic_arrivals, t, initial, cap, fallback);
+            dist.fill(0.0);
+            for (_, counts) in &groups {
+                for (weight, &part) in dist.iter_mut().zip(counts) { *weight += part; }
+            }
+            groups
+        } else { vec![(fallback, dist.clone())] };
         let probability = psum(dist.iter().skip(1).copied());
         if probability <= 0.0 { return Ok(false); }
         let stacks = psum(dist.iter().enumerate().map(|(n, p)| n as f64 * p));
-        let active = match self.proc_source { Some(st)=>st, None=>self.model(t)?.0 };
         let core=&self.stats[active].core;
         let scale=core.duration_scale(ELECTRICITY);
         let faction=core.faction_all*core.faction_target*core.faction_bracket;
@@ -2075,8 +2151,8 @@ impl Replay<'_> {
         let landing=faction*electric;
         let mut direct = 0.0;
         let mut child = 0.0;
-        let mut outcomes = vec![PileOutcome {probability:dist[0],count:0,seed:0.0,accumulator:0.0,landing:1.0,weak:false}];
-        for (n, weight) in dist.into_iter().enumerate().skip(1).filter(|(_, weight)| *weight != 0.0) {
+        let mut seeds = vec![0.0; cap + 1];
+        for (n, weight) in dist.into_iter().enumerate().skip(1) {
             let mut retained = (((self.full[pool_index] as f32) * 0.005_f32) * n as f32).trunc();
             if let (Some(weapon), Some((weakness, attenuation))) = (self.magnetic_weakness, self.magnetic_proxy) {
                 let divisor = 1.0_f32 + weapon.max(0.0) * weakness;
@@ -2087,7 +2163,7 @@ impl Replay<'_> {
             direct += retained as f64 * weight;
             let seed = 0.5 * (((retained * status) as f64 * faction) as f32) as f64;
             child += seed * weight;
-            outcomes.push(PileOutcome {probability:weight,count:1,seed,accumulator:0.5,landing,weak:false});
+            seeds[n] = seed;
         }
         let per_tick=child/probability*landing;
         self.magnetic_breaks.push((t,pool_index,stacks,per_tick,self.gen));
@@ -2098,7 +2174,18 @@ impl Replay<'_> {
         let duration=6.0*scale;
         self.presence.entry(ELECTRICITY).or_default().add(t+duration,1.0-probability);
         *self.proc_counts.entry(ELECTRICITY).or_insert(0.0)+=probability;
-        self.add_pile(ELECTRICITY,t,duration,&[Rc::new(PileKernel::new(&outcomes))],active);
+        for (origin, counts) in groups {
+            let mass = psum(counts.iter().skip(1).copied());
+            if mass <= 0.0 { continue; }
+            let absence = if self.native_radial_groups { (1.0 - mass).max(0.0) } else { counts[0] };
+            let mut outcomes = vec![PileOutcome { probability: absence, count: 0,
+                seed: 0.0, accumulator: 0.0, landing: 1.0, weak: false }];
+            outcomes.extend(counts.into_iter().zip(&seeds).skip(1).filter(|(weight, _)| *weight > 0.0)
+                .map(|(probability, &seed)| PileOutcome {
+                    probability, count: 1, seed, accumulator: 0.5, landing, weak: false,
+                }));
+            self.add_origin_pile(ELECTRICITY, t, duration, &[Rc::new(PileKernel::new(&outcomes))], origin);
+        }
         let signal=self.proc_signal(ELECTRICITY);
         self.signal(&signal,t,probability);
         self.signal("on-proc",t,probability);
@@ -2314,6 +2401,7 @@ impl Replay<'_> {
         self.last_kill = Some(t);
         self.pools = self.full;
         self.states.clear();
+        self.magnetic_arrivals.clear();
         for pool in self.pooled.iter_mut() {
             pool.reset();
         }
@@ -2552,13 +2640,18 @@ impl Replay<'_> {
     }
 
     /// `combat_replay.model` 的 Onos 状态包括蓄力标记、暴击命中数和光束持续秒数。
+    fn onos_power_ready(&self, alignment: f64) -> bool {
+        self.onos_ticks as f64 >= alignment
+            && self.onos_release_cost.is_none_or(|cost| self.ammo + 1e-9 >= cost)
+    }
+
     fn onos_values(&self, t: f64) -> (bool, f64, f64) {
         match self.onos {
             Some((alignment, _, ramp)) => {
                 let beam = pmin(ramp, pmax(0.0, t - self.onos_start));
                 // 对应 `round(x, 6)`，先正确舍入十进制再读回浮点数。
                 let beam: f64 = format!("{:.6}", beam).parse().unwrap();
-                (self.onos_ticks as f64 >= alignment, self.onos_hits, beam)
+                (self.onos_power_ready(alignment), self.onos_hits, beam)
             }
             None => (false, 0.0, 0.0),
         }
@@ -2663,11 +2756,15 @@ impl Replay<'_> {
         Ok(absence)
     }
 
-    fn add_pile(&mut self, d:D, t:f64, duration:f64, outcomes:&[Rc<PileKernel>], source:usize) {
+    fn add_pile(&mut self, d: D, t: f64, duration: f64, outcomes: &[Rc<PileKernel>], source: usize) {
+        self.add_origin_pile(d, t, duration, outcomes, self.radial_origin(source));
+    }
+
+    fn add_origin_pile(&mut self, d: D, t: f64, duration: f64, outcomes: &[Rc<PileKernel>], origin: RadialOrigin) {
         for outcome in outcomes {
-            let schedule = self.proc_piles.entry(d).or_insert_with(||ProcPile::new(if d==GAS {Some(10)} else {None}))
-                .add(t,duration,outcome.clone(),Some(self.damage_origin.unwrap_or(self.form)),Some(source));
-            if let Some((when,token))=schedule { self.push(when,Kind::GroupedDot(d,token),Some(self.gen)); }
+            let pile = self.proc_piles.entry(d).or_insert_with(|| ProcPile::new((d == GAS).then_some(10)));
+            let schedule = pile.add_group(t, duration, outcome.clone(), Some(origin.mode), Some(origin.part), origin.group);
+            if let Some((when, token)) = schedule { self.push(when, Kind::GroupedDot(d, token), Some(self.gen)); }
         }
     }
 
@@ -2816,7 +2913,15 @@ impl Replay<'_> {
             } else if d == TAU {
                 self.tau.get_or_insert_with(|| CappedPool::new(10.0)).add(t + duration, absence, n);
             } else if let Some(p) = pooled_index(d) {
-                { let _t = crate::counters::Timer::start(crate::counters::POOLED); self.pooled[p].add(t + duration, absence, n); }
+                let applied = {
+                    let _t = crate::counters::Timer::start(crate::counters::POOLED);
+                    self.pooled[p].add(t + duration, absence, n)
+                };
+                if applied && d == MAGNETIC && self.native_radial_groups {
+                    self.magnetic_arrivals.retain(|entry| entry.end >= t - 1e-9);
+                    self.magnetic_arrivals.push(MagneticArrival { end: t + duration, absence,
+                        count: n, origin: self.radial_origin(st) });
+                }
             } else {
                 self.states.entry(d).or_default().push_back((t + duration, n));
                 if let Some(c) = cap_of(d) {
@@ -2908,6 +3013,46 @@ impl Replay<'_> {
     fn radial_hit(&mut self,part:usize,sniper_factor:f64,t:f64,notify:bool)->ReplayResult<()> {
         self.radial_hit_at(part,sniper_factor,t,notify,None,0.0)
     }
+    fn cedo_radial_proc(&mut self, part: usize, t: f64) -> ReplayResult<usize> {
+        let multishot = self.stats[part].multishot;
+        if multishot <= 0.0 { return Ok(part); }
+        if multishot.ceil() > REPLAY_EVENT_LIMIT as f64 {
+            return Err(ReplayError::Runaway("Cedo glaive projectile count exceeds replay limit".into()));
+        }
+        let elements = [FIRE, FREEZE, ELECTRICITY, self.types.id("DT_POISON")];
+        let mut count = [0.0; 4];
+        for i in 0..multishot.ceil() as usize {
+            let weight = (multishot - i as f64).min(1.0);
+            let next = if let Some(previous) = self.cedo_element {
+                self.cedo_state ^= self.cedo_state << 13;
+                self.cedo_state ^= self.cedo_state >> 7;
+                self.cedo_state ^= self.cedo_state << 17;
+                (previous + 1 + (self.cedo_state % 3) as usize) % elements.len()
+            } else { self.cedo_start % elements.len() };
+            self.cedo_element = Some(next);
+            count[next] += weight;
+            if self.timeline.is_some() && self.cedo_events.len() < 512 {
+                self.cedo_events.push((t, self.types.name(elements[next]).to_owned(), weight));
+            }
+        }
+        let key = count.map(|value| value.to_bits());
+        let next_variant = self.cedo_variants.len();
+        let variant = *self.cedo_variants.entry(key).or_insert(next_variant);
+        Ok(self.derive(part, 56, variant as f64, |view| {
+            for (element, bits) in elements.into_iter().zip(key) {
+                let amount = f64::from_bits(bits) / multishot;
+                if amount > 0.0 {
+                    if let Some((_, existing)) = view.native_forced_procs.iter_mut().find(|x| x.0 == element) {
+                        *existing = existing.max(amount);
+                    } else {
+                        view.native_forced_procs.push((element, amount));
+                    }
+                }
+            }
+            view.core.native_forced_procs = view.native_forced_procs.clone();
+        }))
+    }
+
     fn radial_hit_at(&mut self,part:usize,sniper_factor:f64,t:f64,notify:bool,weight:Option<f64>,aim:f64)->ReplayResult<()> {
         let part = if let Some(hook) = self.provider.refresh_hook(self.stats[part].obj, false)? {
             let stacks = self.source_stacks();
@@ -2923,6 +3068,7 @@ impl Replay<'_> {
         if notify && admitted {
             self.snapshot_victim_procs(t);
         }
+        let part = if self.stats[part].cedo_glaive { self.cedo_radial_proc(part, t)? } else { part };
         let rkey = self.packet(part, aim)?;
         let rvector: Vector = if sniper_factor == 1.0 {
             self.packets[&rkey].vector.clone()
@@ -3177,6 +3323,27 @@ mod clock_tests {
 
     fn check(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1e-10, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn magnetic_break_source_follows_latest_successful_live_application() {
+        let head = RadialOrigin { mode: 0, part: 0, group: 0 };
+        let body = RadialOrigin { mode: 1, part: 1, group: 1 };
+        let breaker = RadialOrigin { mode: 2, part: 2, group: 2 };
+        let arrivals = [
+            MagneticArrival { end: 12.0, absence: 0.0, count: 1.0, origin: head },
+            MagneticArrival { end: 3.0, absence: 0.5, count: 0.5, origin: body },
+        ];
+        let before = MagneticArrival::partitions(&arrivals, 2.0, 0, 10, breaker);
+        let dry = |group, count| before.iter().find(|(source, _)| source.group == group).unwrap().1[count];
+        check(dry(0, 1), 0.5);
+        check(dry(1, 2), 0.5);
+        let after = MagneticArrival::partitions(&arrivals, 4.0, 0, 10, breaker);
+        assert_eq!(after[0].0.group, 0);
+        check(after[0].1[1], 1.0);
+        let preset = MagneticArrival::partitions(&[], 4.0, 10, 10, breaker);
+        assert_eq!(preset[0].0.group, 2);
+        check(preset[0].1[10], 1.0);
     }
 
     #[test]
@@ -3755,19 +3922,26 @@ impl Replay<'_> {
                     }
                 }
                 Kind::GroupedDot(d, token) => {
-                    let tick = self.proc_piles.get_mut(&d).and_then(|pile|pile.tick(t,token));
-                    if let Some(tick) = tick {
-                        let generation=self.gen;
-                        if tick.damage > 0.0 {
-                            self.damage_origin=tick.origin;
-                            self.proc_source=tick.source;
-                            self.take(&vec![(d,tick.damage)],t,DOT,WeakKill::Value(tick.weak_damage/tick.damage),1.0/pmax(tick.count,1e-9),false)?;
-                            self.damage_origin=None;
-                            self.proc_source=None;
-                        }
-                        if self.gen==generation {
-                            if let Some((when,next_token))=tick.schedule { self.push(when,Kind::GroupedDot(d,next_token),Some(self.gen)); }
-                        }
+                    let Some(pile) = self.proc_piles.get_mut(&d) else { continue; };
+                    let (ticks, schedule) = if self.native_radial_groups {
+                        pile.grouped_tick(t, token)
+                    } else if let Some(mut tick) = pile.tick(t, token) {
+                        let schedule = tick.schedule.take();
+                        (vec![tick], schedule)
+                    } else { continue; };
+                    let generation = self.gen;
+                    for tick in ticks {
+                        if tick.damage <= 0.0 { continue; }
+                        self.damage_origin = tick.origin;
+                        self.proc_source = tick.source;
+                        self.take(&vec![(d, tick.damage)], t, DOT, WeakKill::Value(tick.weak_damage / tick.damage),
+                            1.0 / pmax(tick.count, 1e-9), false)?;
+                        self.damage_origin = None;
+                        self.proc_source = None;
+                        if self.gen != generation { break; }
+                    }
+                    if self.gen == generation {
+                        if let Some((when, token)) = schedule { self.push(when, Kind::GroupedDot(d, token), Some(generation)); }
                     }
                 }
                 Kind::IndependentDot(i) => {
@@ -4188,6 +4362,10 @@ impl Replay<'_> {
                         }
                     }
                     let (magazine, ammo_cost) = (self.stats[active].magazine, self.stats[active].ammo_cost);
+                    if self.selected_incarnon && self.onos_release_cost.is_some()
+                        && self.ammo + 1e-9 < self.stats[active].charge_pool_cost {
+                        continue;
+                    }
                     if let Some((empty_delay, partial_delay, regen)) = self.battery {
                         if !self.stats[active].full_clip_charge && last_fire_time.is_finite() {
                             let delay = if self.ammo <= 1e-9 { empty_delay } else { partial_delay };
@@ -4559,6 +4737,12 @@ impl Replay<'_> {
                     let shot = ProjectileBatch { part: active, aim, form: self.form, damage_factor: sniper_factor,
                         co_damage_scale: batch_co.then_some(shot_damage_scale), charge: if gun_contact { charge } else { 0.0 },
                         sequential: gun_contact && hit_count > 1.0 && (batch_co || charge > 0.0) };
+                    let native_onos = self.onos_release_cost.zip(self.onos)
+                        .filter(|_| self.incarnon_form());
+                    let onos_power = native_onos.is_some_and(|(_, (alignment, _, _))| self.onos_power_ready(alignment));
+                    let onos_factor = native_onos.filter(|_| !onos_power).map(|(_, (alignment, _, _))| {
+                        1.0 + 1.5 * ((self.onos_ticks + 1) as f64 / alignment).min(1.0)
+                    });
                     let mut settled_projectiles = false;
                     let mut projectile_wait = 0.0;
                     if self.physical_lane_length>0 {
@@ -4678,7 +4862,10 @@ impl Replay<'_> {
                         } else {
                             let key = self.packet(active, aim)?;
                             let floor = if self.form == BASE { self.beam_floor_base } else { self.beam_floor };
-                            let ramp = if !continuous {
+                            let ramp = if let Some(factor) = onos_factor {
+                                proc_ramp = factor;
+                                factor
+                            } else if !continuous {
                                 1.0
                             } else if let Some(spec) = self.provider.beam_ramp(form_name(self.form)) {
                                 proc_ramp = self.beam_clocks[self.form as usize].hit(spec, t, 1.0 / speed, self.gen);
@@ -4895,6 +5082,9 @@ impl Replay<'_> {
                         pmax(s.ammo_cost, 0.0)
                     };
                     self.ammo -= cost;
+                    if native_onos.is_some() && self.timeline.is_some() && self.onos_events.len() < 512 {
+                        self.onos_events.push((t, onos_power, onos_factor.unwrap_or(1.0), cost, self.ammo));
+                    }
                     if self.reload_after_every_shot && magazine_form {
                         self.ammo = pmin(self.ammo, 0.0);
                     }
@@ -4928,13 +5118,17 @@ impl Replay<'_> {
                             } else { s.charge_time },
                     };
                     if let (Some((alignment, post_fire, _)), true) = (self.onos, self.form != BASE) {
-                        if self.onos_ticks as f64 >= alignment {
+                        if (self.onos_release_cost.is_some() && onos_power)
+                            || (self.onos_release_cost.is_none() && self.onos_ticks as f64 >= alignment) {
                             self.onos_ticks = 0;
                             self.onos_hits = 0.0;
                             delay = post_fire;
                             self.onos_start = t + delay;
                         } else {
                             self.onos_ticks += 1;
+                            if self.onos_release_cost.is_some() {
+                                self.onos_ticks = self.onos_ticks.min(alignment as i64);
+                            }
                             if self.onos_crits {
                                 self.onos_hits = pmin(50.0, self.onos_hits + hit_count);
                             }
@@ -5111,6 +5305,7 @@ pub struct TrajectoryInput {
     pub life_curve: bool,
     pub onos: Option<(f64, f64, f64)>,
     pub onos_crits: bool,
+    pub cedo_start: usize,
     pub impact_embed: bool,
     pub embedded_timing: (f64,f64,bool),
     pub burst_base: Option<BurstSpec>,
@@ -5284,6 +5479,8 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         batch_status_absence: None,
         projectile_impacts: 0,
         proc_piles: FxIndexMap::default(),
+        native_radial_groups: provider.native_radial_groups(),
+        magnetic_arrivals: Vec::new(),
         dots: Vec::new(),
         dot_modes: Vec::new(),
         dot_sources: Vec::new(),
@@ -5340,6 +5537,13 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         onos: input.onos,
         onos_crits: input.onos_crits,
         onos_ticks: 0,
+        onos_release_cost: provider.onos_release_cost(),
+        onos_events: Vec::new(),
+        cedo_state: 0x9e3779b97f4a7c15,
+        cedo_element: None,
+        cedo_start: input.cedo_start,
+        cedo_variants: FxHashMap::default(),
+        cedo_events: Vec::new(),
         onos_hits: 0.0,
         onos_start: 0.0,
         onos_condition_hits: 0.0,
@@ -5601,6 +5805,8 @@ pub struct TrajectoryDetails {
     pub min_interval: Option<f64>,
     pub proc_counts: NamedDamage,
     pub dot_by_type: NamedDamage,
+    pub onos_events: Vec<(f64, bool, f64, f64, f64)>,
+    pub cedo_events: Vec<(f64, String, f64)>,
     pub magnetic_breaks: Vec<(f64, &'static str, f64, f64, i64)>,
     pub reloads: i64,
     pub recharges: i64,
@@ -5656,6 +5862,8 @@ fn run_trajectory(input: TrajectoryInput, provider: &dyn ReplayProvider, step: O
             unmodeled_projectile_remainder: replay.projectiles.as_ref().map_or(0.0, |p| p.unmodeled_remainder),
             projectile_events: replay.projectiles.and_then(|p| p.events).unwrap_or_default(),
             spool_events: replay.spool_events,
+            onos_events: replay.onos_events,
+            cedo_events: replay.cedo_events,
             mines: (replay.detonations, pending, replay.waiting_mines, replay.mine_overflows),
             field_duration: (replay.field_duration_used, replay.field_duration_ready),
             enervate_sample: replay.enervate.as_ref().map(Enervate::sample),

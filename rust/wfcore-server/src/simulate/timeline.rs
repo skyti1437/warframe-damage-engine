@@ -28,6 +28,8 @@ struct Packet {
     stug: Option<stackable::Profile>,
     stackable_parts: Vec<(String, ObjectId)>,
     requires_full_ammo: bool,
+    mode: usize,
+    cedo_glaive: bool,
 }
 
 impl Packet {
@@ -35,11 +37,11 @@ impl Packet {
         Self { fields, radial: false, victim_crit: false, delayed_event: false,
             head_only: false, body_only: false, persist_after_kill: false, impact_delay: 0.0,
             charge_before_fire: false, native_cooldown: 0.0, contact_shiver: false, shiver_scale: 1.0,
-            additional: Vec::new(), lingering: None, stug: None, stackable_parts: Vec::new(), requires_full_ammo: false }
+            additional: Vec::new(), lingering: None, stug: None, stackable_parts: Vec::new(), requires_full_ammo: false, mode: 0, cedo_glaive: false }
     }
 }
 
-type ViewKey = (usize, bool, bool, bool, u64, Vec<u64>);
+type ViewKey = (usize, bool, bool, bool, u64, u64, Vec<u64>);
 type ViewIds = (ObjectId, Option<ObjectId>);
 
 #[derive(Default)]
@@ -66,12 +68,15 @@ struct Provider<'a> {
     initial_magnetic_stacks: usize,
     beam_ramps: [replay::BeamRampSpec; 2],
     pellet_spool: Option<replay::PelletSpoolSpec>,
+    onos_cost: Option<f64>,
+    onos_crit_per_hit: f64,
     views: RefCell<Views>,
 }
 
 impl Provider<'_> {
-    fn view(&self, index: usize, last_round: bool, stacks: &[f64], heavy: bool, no_co: bool, live: f64) -> SimResult<ViewIds> {
-        let key = (index, last_round, heavy, no_co, live.to_bits(), stacks.iter().map(|v| v.to_bits()).collect());
+    fn view(&self, index: usize, last_round: bool, stacks: &[f64], heavy: bool, no_co: bool, live: f64, onos_hits: f64) -> SimResult<ViewIds> {
+        let key = (index, last_round, heavy, no_co, live.to_bits(), onos_hits.to_bits(),
+            stacks.iter().map(|v| v.to_bits()).collect());
         let mut views = self.views.borrow_mut();
         if let Some(&hit) = views.index.get(&key) { return Ok(hit); }
         let mut effects = self.effects.static_terms.clone();
@@ -93,9 +98,23 @@ impl Provider<'_> {
                 }
             }
         }
+        if onos_hits > 0.0 {
+            for upgrade in ["WEAPON_CRIT_CHANCE", "WEAPON_CRIT_DAMAGE"] {
+                effects.push(Effect::export(&json!({
+                    "upgradeType": upgrade, "operation": "STACKING_MULTIPLY", "valuePerRank": onos_hits * self.onos_crit_per_hit
+                }), "Onos Devastation Cascade"));
+            }
+        }
         let profile = self.weapon.profile(index);
         let mode = &self.weapon.modes[index];
         let mut packet = Packet::new(self.weapon.reduce_mode(index, &effects, false, count, heavy, &[])?);
+        packet.mode = index;
+        if index == 2 && self.onos_cost.is_some() {
+            packet.requires_full_ammo = true;
+            if !packet.fields.native_forced_procs.iter().any(|(kind, _)| kind == "DT_IMPACT") {
+                packet.fields.native_forced_procs.push(("DT_IMPACT".into(), 1.0));
+            }
+        }
         packet.charge_before_fire = truth(&profile["charge"]["beforeFire"]);
         packet.native_cooldown = num(&mode["nativeFireCooldownSeconds"]);
         let stug = &profile["stackable"];
@@ -209,6 +228,9 @@ impl Provider<'_> {
             }
         }
         let mut packet = Packet::new(fields);
+        packet.mode = index;
+        packet.cedo_glaive = matches!(kind, ReplayPart::Radial(_))
+            && part["nativeField"] == "ExplosiveAttack" && cedo_alt(self.weapon, index);
         packet.radial = !stug_explosion;
         packet.victim_crit = truth(&part["takes_victim_crit"]);
         packet.head_only = truth(&part["headOnly"]);
@@ -257,6 +279,10 @@ fn stug_profile(record: &Value, magazine: f64) -> SimResult<stackable::Profile> 
     })
 }
 
+fn cedo_alt(weapon: &Weapon<'_>, index: usize) -> bool {
+    index == 1 && matches!(text(&weapon.req.weapon["nameEn"]), "Cedo" | "Cedo Prime")
+}
+
 fn damage_type(value: &str) -> &str {
     match value {
         "impact" => "DT_IMPACT", "puncture" => "DT_PUNCTURE", "slash" => "DT_SLASH",
@@ -269,10 +295,11 @@ fn damage_type(value: &str) -> &str {
 
 impl ReplayProvider for Provider<'_> {
     fn resolve(&self, input: ResolveInput) -> ReplayResult<ViewIds> {
-        let index = if input.form == "base" || self.schedule.is_some() { 0 } else { self.weapon.req.mode };
+        let mut index = if input.form == "base" || self.schedule.is_some() { 0 } else { self.weapon.req.mode };
         let mut stacks = vec![0.0; self.effects.sources.len() + self.effects.tier_terms.len()];
         let mut heavy = false;
         let mut no_co = false;
+        let mut hits = 0.0;
         for (key, value) in input.stacks {
             match (key, value) {
                 (StackKey::Object(id), StackValue::Float(value)) => {
@@ -280,10 +307,13 @@ impl ReplayProvider for Provider<'_> {
                 }
                 (StackKey::Named("__heavy"), StackValue::Flag(v)) => heavy = v,
                 (StackKey::Named("__noCO"), StackValue::Flag(v)) => no_co = v,
+                (StackKey::Named("__onosPower"), StackValue::Flag(true)) if input.form != "base" && self.onos_cost.is_some() => index = 2,
+                (StackKey::Named("__onosHits"), StackValue::Float(v)) if self.onos_crit_per_hit > 0.0 => hits = v,
                 _ => {}
             }
         }
-        self.view(index, input.last_round, &stacks, heavy, no_co, input.live_types.unwrap_or(0.0))
+        let hits = if index == 2 { hits } else { 0.0 };
+        self.view(index, input.last_round, &stacks, heavy, no_co, input.live_types.unwrap_or(0.0), hits)
             .map_err(ReplayError::Unsupported)
     }
 
@@ -300,6 +330,10 @@ impl ReplayProvider for Provider<'_> {
     fn pellet_spool(&self) -> Option<replay::PelletSpoolSpec> { self.pellet_spool }
 
     fn melee_starting_tier(&self) -> u64 { self.weapon.req.scenario.combo }
+
+    fn onos_release_cost(&self) -> Option<f64> { self.onos_cost }
+
+    fn native_radial_groups(&self) -> bool { true }
 
     fn hit_spec(&self, id: i64, types: &mut Types) -> ReplayResult<replay::HitSpec> {
         let mut hit = self.schedule.expect("命中必有近战路线").hit(id, types);
@@ -324,7 +358,9 @@ impl ReplayProvider for Provider<'_> {
         stats.native_fire_cooldown = packet.native_cooldown;
         stats.contact_shiver = packet.contact_shiver;
         stats.contact_shiver_scale = packet.shiver_scale;
-        stats.charge_pool_cost = 1.0;
+        stats.charge_pool_cost = if packet.mode == 2 { self.onos_cost.unwrap_or(1.0) } else { 1.0 };
+        stats.cedo_glaive = packet.cedo_glaive;
+        stats.status_group = Some(packet.mode);
         stats.requires_full_ammo = packet.requires_full_ammo;
         Ok(stats)
     }
@@ -500,11 +536,15 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
     let zero_duration = fields.proc_duration_multiplier <= 0.0
         || fields.proc_duration_types.iter().any(|(_, scale)| *scale <= 0.0);
     let exact_co_count = schedule.is_none() && zero_duration;
+    let onos = &profile["onosCharge"];
+    let onos_cost = onos["powerCost"].as_f64();
+    let onos_crit_per_hit = evolution.onos_crit_per_hit;
     let provider = Provider { weapon, evolution, effects, schedule, duplicate, exact_co_count,
+        onos_cost, onos_crit_per_hit,
         initial_magnetic_stacks: defenses.magnetic as usize,
         beam_ramps: [calibrated_beam(weapon, 0), calibrated_beam(weapon, req.mode)],
         pellet_spool: pellet_spool(weapon, req.mode), views: RefCell::new(Views::default()) };
-    let (initial, _) = provider.view(if schedule.is_some() { 0 } else { req.mode }, false, &initial_stacks, false, false, 0.0)?;
+    let (initial, _) = provider.view(if schedule.is_some() { 0 } else { req.mode }, false, &initial_stacks, false, false, 0.0, 0.0)?;
     let tier_keys: Vec<_> = effects.tier_terms.iter().enumerate()
         .map(|(i, (key, cap, _))| (effects.sources.len() + i, key.clone(), *cap)).collect();
     let has_co = |e: &Effect| matches!(e.upgrade.as_str(),
@@ -541,9 +581,13 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
     let magnetic_proxy = super::magnetic::proxy(target.record);
     let magnetic_weakness = super::magnetic::weakness(weapon.data, weapon.path);
     let magnetic_electric_immune = super::magnetic::electricity_immune(target.record);
-    let run = |weak_draw| {
+    let run = |weak_draw, cedo_start| {
         let input = TrajectoryInput {
             window: req.window, rate: melee_rate.unwrap_or_else(|| weapon::attack_rate(fields)), forced_procs: forced_procs.clone(),
+            onos: (req.mode == 1 && onos_cost.is_some()).then(|| {
+                (num(&onos["alignmentShots"]), num(&onos["postFireSeconds"]), num(&onos["rampSeconds"]))
+            }),
+            onos_crits: onos_cost.is_some() && onos_crit_per_hit > 0.0, cedo_start,
             faction_deltas: deltas.clone(), armour_bypass: armour_bypass.clone(), shield_bypass: shield_bypass.clone(), distance: req.scenario.distance,
             beam_floor: Some(floor(profile, &co[req.mode.to_string()])),
             beam_floor_base: Some(floor(base_profile, &co["0"])),
@@ -585,14 +629,24 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
         output.kills as f64 + if ehp != 0.0 { 1.0 - psum(output.pools) / ehp } else { 0.0 }
     };
     let golden = (5.0_f64.sqrt() - 1.0) / 2.0;
-    let first = run(feedback.then_some((true, 0.0, golden, track_kills)))?;
+    let is_cedo = cedo_alt(weapon, req.mode);
+    let first = run(feedback.then_some((true, 0.0, golden, track_kills)), 0)?;
     if matches!(output, Output::LifeCurve) {
         return Ok(ReplayOutput::Details(json!({"targetTotalEhp": ehp,
             "curve": first.details.and_then(|details| details.life_curve)})));
     }
-    let branches = if feedback && first.weak_uncertainty >= 0.05 {
-        Some((0..kill_branches).map(|i| run(Some((false, (i as f64 + 0.5) / kill_branches as f64, golden, true))))
-            .collect::<SimResult<Vec<_>>>()?)
+    let weak_branching = feedback && first.weak_uncertainty >= 0.05;
+    let branches = if is_cedo || weak_branching {
+        let weak_count = if weak_branching { kill_branches } else { 1 };
+        let starts = if is_cedo { 4 } else { 1 };
+        let mut outputs = Vec::with_capacity(weak_count * starts);
+        for i in 0..weak_count {
+            let weak = weak_branching.then(|| (false, (i as f64 + 0.5) / weak_count as f64, golden, true));
+            for start in 0..starts {
+                outputs.push(run(weak, start)?);
+            }
+        }
+        Some(outputs)
     } else { None };
     if score_only {
         let score = |result: &replay::TrajectoryOutput| if matches!(output, Output::Dps) {
@@ -668,8 +722,7 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
         let mut limitations = vec![
             "expected-proc-counts-not-Monte-Carlo", "single-target", "non-heat-stacking-procs-expected",
             "single-target-syndicate-no-player-buffs", "electric-gas-shared-expected-clock;random-first-proc-phase-not-branched",
-            "electric-gas-latest-expired-landing-retained-unverified", "electric-gas-mixed-origin-kill-credit-oldest-live-source",
-            "magnetic-break-ordinary-electric-source-context", "electric-gas-adjacent-count-arrival",
+            "electric-gas-adjacent-count-arrival",
             "gas-mixed-duration-cumulative-newer-rank", "spread-hit-loss-not-modeled",
         ];
         let pellet_spool = provider.pellet_spool;
@@ -725,7 +778,12 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
             "totalWindowDamage": total, "killsInWindow": score, "targetTotalEhp": ehp, "points": points, "stacks": stacks,
             "triggerSeries": series, "fieldDuration": null, "sniperCombo": null, "melee": schedule.map(|s| s.payload(&details.melee_events)), "manualDetonation": null,
             "chargeVolley": null, "delayedAttackEvents": details.delayed_attacks, "projectileEvents": projectile_events,
-            "projectileLifecycle": projectile_lifecycle, "onosSequence": null, "reloadShellEvents": details.reload_shell_events.into_iter()
+            "projectileLifecycle": projectile_lifecycle, "onosSequence": onos_cost.filter(|_| req.mode == 1).map(|cost| json!({
+                "alignmentShots": onos["alignmentShots"], "powerCost": cost,
+                "events": details.onos_events.iter().map(|&(time, power, factor, spent, ammo)|
+                    json!({"time": time, "kind": if power {"power"} else {"beam"},
+                        "ramp": factor, "chargesSpent": spent, "chargesRemaining": ammo})).collect::<Vec<_>>()
+            })), "reloadShellEvents": details.reload_shell_events.into_iter()
                 .map(|(time, rounds, source, form)| json!({"time": time, "rounds": rounds, "source": source, "form": form})).collect::<Vec<_>>(),
             "cryogenic": cryogenic.map(|(stacks, _, radius)| json!({"coldStacksPerPuncture": stacks as u64, "radiusMeters": radius,
                 "expectedColdApplications": details.cryogenic_expected, "neighborTargetsModeled": false})),
@@ -735,6 +793,11 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
             "context": {"enemyPath": enemy["path"], "enemyName": if truth(&enemy["nameZh"]) { &enemy["nameZh"] } else { &enemy["nameEn"] },
                 "level": level, "steelPath": steel, "enhancements": enhancements},
         });
+        if is_cedo {
+            result["cedoGlaive"] = json!({"sampleEvents": details.cedo_events.iter().map(|(time, element, weight)|
+                json!({"time": time, "element": element, "weight": weight})).collect::<Vec<_>>(),
+                "averagedStarts": 4});
+        }
         if !details.spool_events.is_empty() {
             result["spool"] = json!(details.spool_events.into_iter().map(|event| json!({
                 "time": event.time, "pellets": event.pellets, "multishot": event.multishot,
@@ -745,7 +808,24 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
     };
     if let Some(outputs) = branches {
         let branches: Vec<_> = outputs.into_iter().map(serialize).collect();
-        Ok(ReplayOutput::Details(merge_branches(&branches)))
+        let mut merged = merge_branches(&branches);
+        if weak_branching {
+            merged["limitations"].as_array_mut().unwrap().push(json!("weakpoint-kill-feedback-stratified-branches"));
+        }
+        if is_cedo {
+            for key in ["procCounts", "dotByType"] {
+                let mut means = Map::new();
+                for map in branches.iter().filter_map(|x| x[key].as_object()) {
+                    for (kind, value) in map {
+                        let sum = num(means.get(kind).unwrap_or(&Value::Null)) + num(value) / branches.len() as f64;
+                        means.insert(kind.clone(), json!(sum));
+                    }
+                }
+                merged[key] = Value::Object(means);
+            }
+            merged["cedoGlaive"] = branches[0]["cedoGlaive"].clone();
+        }
+        Ok(ReplayOutput::Details(merged))
     } else {
         Ok(ReplayOutput::Details(serialize(first)))
     }
@@ -784,7 +864,6 @@ fn merge_branches(branches: &[Value]) -> Value {
         if !unsupported.contains(item) { unsupported.push(item.clone()); }
     }
     result["unsupported"] = json!(unsupported);
-    result["limitations"].as_array_mut().unwrap().push(json!("weakpoint-kill-feedback-stratified-branches"));
     result
 }
 

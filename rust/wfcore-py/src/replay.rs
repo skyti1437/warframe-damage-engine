@@ -999,6 +999,7 @@ fn extract_input<'py>(py: Python<'py>, config: &Bound<'py, PyDict>, provider: &P
     }
     provider.resolver.set(item("resolver")?).expect("每次回放只提取一次解析器");
     Ok(TrajectoryInput {
+        cedo_start: 0,
         window,
         rate,
         forced_procs,

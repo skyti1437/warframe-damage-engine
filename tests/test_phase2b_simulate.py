@@ -46,12 +46,25 @@ GOLDEN_IDS = (
 )
 
 
+def standalone_status_limitations(response):
+    """从冻结回执移除本期已处理的三项异常来源限制。"""
+    response = copy.deepcopy(response)
+    timeline = response.get("benchmarkTimeline")
+    if timeline and "limitations" in timeline:
+        resolved = {
+            "electric-gas-latest-expired-landing-retained-unverified",
+            "electric-gas-mixed-origin-kill-credit-oldest-live-source",
+            "magnetic-break-ordinary-electric-source-context",
+        }
+        timeline["limitations"] = [item for item in timeline["limitations"] if item not in resolved]
+    return response
+
+
 def standalone_simulate_response(entry):
-    """只叠加托里德射线预热影响的字段，保留冻结版回执。"""
-    expected = entry["expected"]["response"]
+    """在冻结回执上叠加已确认的独立 Rust 行为。"""
+    expected = standalone_status_limitations(entry["expected"]["response"])
     if entry["id"] != "simulate-torid-cycle":
         return expected
-    expected = copy.deepcopy(expected)
     delta = json.loads(GOLDEN.with_name("phase1_torid_beam_delta.json").read_text(encoding="utf-8"))
     for path, value in delta:
         parent = expected
@@ -315,6 +328,62 @@ class Phase2bSimulateTests(unittest.TestCase):
         for row in results[::2]:
             self.assertIn("同一 MOD 家族", row["response"]["error"]["message"])
 
+    def test_onos_ramps_over_eight_ticks_then_spends_fifty_charges(self):
+        weapon = "/Lotus/Weapons/Thanotech/EntratiWristGun/EntratiWristGunWeapon"
+        common = {
+            "weapon": weapon, "enemy": TARGET, "fireMode": 1, "windowSeconds": 4.6,
+            "level": 1, "damageModel": "custom",
+            "defenseSnapshot": {"health": 10000000, "shield": 0, "armour": 0, "baseLevel": 1,
+                "healthType": "RK_FLESH", "armourType": "RK_FERRITE_ARMOR", "shieldType": "RK_SHIELD"},
+            "riven": {"stats": [{"code": "0", "value": 100, "negative": True},
+                {"code": "2", "value": 100, "negative": True}]},
+            "incarnonChoices": {"tier2": "2-1", "tier3": "3-1", "tier4": "4-1", "tier5": "5-1"},
+        }
+        cases = [{"id": "ramp", "body": common},
+                 {"id": "depleted", "body": {**common, "windowSeconds": 70}},
+                 {"id": "cascade", "body": {**common, "incarnonChoices": {**common["incarnonChoices"], "tier5": "5-3"}}}]
+        results = self.simulate(cases)
+        self.assertEqual([r["status"] for r in results], [200] * 3, results)
+        ramp, depleted, cascade = [r["response"]["benchmarkTimeline"] for r in results]
+        sequence = ramp["onosSequence"]["events"]
+        self.assertEqual(ramp["shots"], 9)
+        self.assertEqual([e["ramp"] for e in sequence[:8]], [1 + k * 0.1875 for k in range(1, 9)])
+        self.assertEqual(sequence[8], {"time": 4.0, "kind": "power", "ramp": 1.0,
+                                      "chargesSpent": 50.0, "chargesRemaining": 292.0})
+        self.assertAlmostEqual(ramp["directWindow"], 3742.5)
+        self.assertGreater(cascade["directWindow"], ramp["directWindow"])
+        self.assertEqual(depleted["onosSequence"]["events"][-1]["chargesRemaining"], 0.0)
+        self.assertEqual(sum(e["kind"] == "power" for e in depleted["onosSequence"]["events"]), 6)
+
+    def test_cedo_glaive_forces_a_nonrepeating_element_at_zero_status(self):
+        weapons = [
+            "/Lotus/Weapons/Tenno/LongGuns/TnAlchemistShotgun/TnAlchemistShotgun",
+            "/Lotus/Weapons/Tenno/LongGuns/PrimeCedo/PrimeCedoWeapon",
+        ]
+        common = {"enemy": TARGET, "weapon": weapons[0], "fireMode": 1, "windowSeconds": 4,
+                  "level": 170, "steelPath": True, "enemyEnhancements": {"noOverguard": True}}
+        cases = []
+        for index, weapon in enumerate(weapons):
+            for multishot in (0, 200):
+                terms = [{"code": "2", "value": 100, "negative": True}]
+                if multishot:
+                    terms.append({"code": "S", "value": multishot})
+                cases.append({"id": f"{index}-{multishot}", "body": {
+                    **common, "weapon": weapon, "riven": {"stats": terms},
+                }})
+        results = self.simulate(cases)
+        self.assertEqual([r["status"] for r in results], [200] * 4, results)
+        for result, per_element in zip(results, (1, 3, 1, 3), strict=True):
+            with self.subTest(case=result["id"]):
+                response = result["response"]
+                self.assertEqual(response["moddedStats"]["status_chance"], 0.0)
+                timeline = response["benchmarkTimeline"]
+                self.assertEqual(timeline["procCounts"],
+                    dict.fromkeys(("DT_FIRE", "DT_FREEZE", "DT_ELECTRICITY", "DT_POISON"), per_element))
+                elements = [e["element"] for e in timeline["cedoGlaive"]["sampleEvents"]]
+                self.assertEqual(len(elements), 4 * per_element)
+                self.assertTrue(all(a != b for a, b in zip(elements, elements[1:])))
+
     def test_phase0_golden(self):
         by_id = {
             case["id"]: case
@@ -454,7 +523,7 @@ class Phase2bSimulateTests(unittest.TestCase):
             with self.subTest(case=case["id"]):
                 self.assertEqual(row["status"], 200, row["response"].get("error"))
                 expected = json.loads(json.dumps(app.simulate_manual_payload(case["body"]), allow_nan=False))
-                self.assert_same(expected, row["response"])
+                self.assert_same(standalone_status_limitations(expected), row["response"])
 
     def test_invalid_requests(self):
         valid = {"weapon": BRATON, "enemy": TARGET}
