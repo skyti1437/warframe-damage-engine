@@ -1,6 +1,6 @@
 # SDJKBOT 完整伤害模拟引擎
 
-提供固定配装复算、紫卡评级和配卡搜索的本机伤害模拟服务。第一期纯 Rust 独立版标签为 `portable-rust-1db7b6b5a8695b87`，引擎指纹为 `1db7b6b5a8695b87`，冻结数据标记为 `2026.08.13.13.24`。[第一期发行说明](docs/releases/portable-rust-1db7b6b5a8695b87.md)
+提供固定配装复算、紫卡评级和配卡搜索的本机伤害模拟服务。第一期纯 Rust 独立版标签为 `portable-rust-5d240974ca33c5b3`，引擎指纹为 `5d240974ca33c5b3`，冻结数据标记为 `2026.08.13.13.24`。[第一期发行说明](docs/releases/portable-rust-5d240974ca33c5b3.md)
 
 ## 安装
 

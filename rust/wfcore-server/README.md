@@ -12,11 +12,11 @@
 python3 tools/package_rust_bundle.py --verify
 ```
 
-默认在临时目录生成本机平台的 `portable-rust-*.zip`。`--binary` 和 `--output` 可指定二进制及输出路径，`--metadata-out` 可生成含 SHA-256 和包大小的 JSON。运行包支持 `darwin-arm64`、`linux-x86_64` 和 `linux-arm64`。`--verify` 会在同平台隔离解包，补齐数据并执行 `--probe`。
+默认在临时目录生成本机平台的 `portable-rust-*.zip`。`--binary` 和 `--output` 可指定二进制及输出路径，`--metadata-out` 可生成含 SHA-256 和包大小的 JSON。运行包支持 `darwin-arm64`、`linux-x86_64` 和 `linux-arm64`。发行构建入口会重映射源码、Cargo 缓存和构建目录路径。打包时会逐项检查内容并拒绝含构建机绝对路径的文件。`--verify` 会在同平台隔离解包，补齐数据并执行 `--probe`。
 
 部署时解包并按 `manifest.json` 的 `upstreamFiles` 从固定上游提交取回 42 个数据文件，保留相对路径并逐个核对 `files` 中的 SHA-256。确保 `wfcore-server` 权限为 `0755`，在解包目录运行 `./wfcore-server --probe` 或 `./wfcore-server --port 8765`。运行进程只需要本机二进制和数据文件。
 
-第一期单武器评分算法版本、冻结数据与内置规则共同计算 FNV-1a 指纹。本候选的摘要和评分指纹均为 `1db7b6b5a8695b87`。`--probe`、`/api/health` 和 `/api/analyze` 使用同一个指纹。历史发行包的评分指纹为 `535ed49f5a51149d`。
+服务使用评分算法版本、冻结数据、内置规则和打包修订量计算 FNV-1a 指纹。本版本的摘要和评分指纹均为 `5d240974ca33c5b3`。`--probe`、`/api/health` 和 `/api/analyze` 使用同一个指纹。历史发行包的评分指纹为 `535ed49f5a51149d`。
 
 寇恩系模拟的 `benchmarkTimeline.spool` 记录前 512 次开火的时间、基础弹丸数、有效多重、射速和弹耗。
 

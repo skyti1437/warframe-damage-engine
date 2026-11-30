@@ -18,7 +18,7 @@ PLATFORMS = ("darwin-arm64", "linux-x86_64", "linux-arm64")
 BINARY = "wfcore-server"
 RUNTIME = "rust-standalone"
 LEGACY_FINGERPRINT = "535ed49f5a51149d"
-RUNTIME_DIGEST = "1db7b6b5a8695b87"
+RUNTIME_DIGEST = "5d240974ca33c5b3"
 FINGERPRINT = RUNTIME_DIGEST
 DATA_VERSION = "2026.08.13.13.24"
 UPSTREAM = "d62e4ae56387e241d512dcf9176f3bfd3d426de7"
@@ -27,6 +27,11 @@ INCARNON_DEFAULTS = f"data/export/{DATA_VERSION}/incarnon_defaults.json"
 LOCAL_FILES = ("LICENSE", "THIRD_PARTY_NOTICES.md", INCARNON_DEFAULTS, BINARY)
 MANIFEST = "manifest.json"
 ZIP_TIMESTAMP = (2026, 8, 13, 0, 0, 0)
+LOCAL_BUILD_PATH = re.compile(
+    rb"(?:/(?:Users|home|root)/[A-Za-z0-9_.-]+/|/(?:private/)?var/folders/"
+    rb"|/(?:private/)?tmp/[A-Za-z0-9_.-]+/|[a-z]:[/\\](?:Users|home)[/\\])",
+    re.IGNORECASE,
+)
 EXCLUDED_UPSTREAM = {
     "data/arena/score-identity-baseline.json.gz",
     "data/sources/wiki/stance_data_2026-08-23.lua",
@@ -84,6 +89,11 @@ def require_sha256(name, actual, expected):
         raise ValueError(f"{name} 的 SHA-256 不符，期望 {expected}，实际 {actual}")
 
 
+def require_clean_payload(name, raw):
+    if LOCAL_BUILD_PATH.search(raw):
+        raise ValueError(f"{name} 含构建机绝对路径，请使用发行构建入口重建")
+
+
 def json_bytes(document):
     return (json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
@@ -103,6 +113,7 @@ def write_bundle(output, binary, target):
     payload = {name: (binary if name == BINARY else ROOT / name).read_bytes() for name in LOCAL_FILES}
     for name, raw in payload.items():
         safe_relative(name)
+        require_clean_payload(name, raw)
         files[name] = hashlib.sha256(raw).hexdigest()
     require_sha256(INCARNON_DEFAULTS, files[INCARNON_DEFAULTS], frozen[INCARNON_DEFAULTS])
     manifest = {
@@ -142,6 +153,7 @@ def verify_bundle(output, expected_manifest):
                 if member.external_attr >> 16 != (stat.S_IFREG | file_mode(name)):
                     raise ValueError(f"运行包的文件类型或权限不符：{name}")
                 raw = archive.read(member)
+                require_clean_payload(name, raw)
                 if name != MANIFEST:
                     require_sha256(name, hashlib.sha256(raw).hexdigest(), manifest["files"][name])
                 dest.parent.mkdir(parents=True, exist_ok=True)

@@ -17,6 +17,6 @@
 | Linux arm64 | [portable-rust-linux-arm64.zip](../../downloads/portable-rust-linux-arm64.zip) |
 | Linux x86_64 | [portable-rust-linux-x86_64.zip](../../downloads/portable-rust-linux-x86_64.zip) |
 
-三端验收均从发行 ZIP 启动服务，通过 24 条基线和 26 条专项 HTTP 请求。Shedu 在 −15% 射速的 180 秒对照中由旧候选的 328 发增加到 383 发，新版无空仓回充。侦察者普通及完美装填分别为 5.00 秒和 1.10 秒。
+三端验收均从发行 ZIP 启动服务，通过 24 条基线和 26 条专项 HTTP 请求。Shedu 在 −15% 射速的 180 秒对照中由对照版本（指纹 `e88417f716c3359d`）的 328 发增加到 383 发，新版无空仓回充。侦察者普通及完美装填分别为 5.00 秒和 1.10 秒。
 
 [发行清单](../../release-rust.json) · [SHA-256](../../downloads/SHA256SUMS) · [运行说明](../../rust/wfcore-server/README.md)

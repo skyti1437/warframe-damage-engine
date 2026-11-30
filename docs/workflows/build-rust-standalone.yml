@@ -8,6 +8,7 @@ name: Build Rust standalone bundles
   pull_request:
     paths:
       - 'rust/**'
+      - 'tools/build_rust_workspace.py'
       - 'tools/package_rust_bundle.py'
       - 'tests/test_phase4a_packaging.py'
       - 'tests/test_phase2a_server.py'
@@ -102,8 +103,7 @@ jobs:
           if [[ "$RUNNER_OS" == macOS ]]; then
             export MACOSX_DEPLOYMENT_TARGET=14.0
           fi
-          cargo +stable build --manifest-path rust/Cargo.toml -p wfcore-server --bin wfcore-server \
-            --release --locked --target "$TARGET"
+          RUSTUP_TOOLCHAIN=stable python3 tools/build_rust_workspace.py --server-only --target "$TARGET"
 
       - name: Verify executable and linkage
         run: |

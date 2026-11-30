@@ -109,6 +109,20 @@ class Phase4aPackagingTests(unittest.TestCase):
                 self.assertEqual(manifest["files"][name], self.legacy["files"][name], name)
         print(f"{self.bundle.name} {size} bytes，SHA-256 {digest}", flush=True)
 
+    def test_rejects_embedded_build_machine_path(self):
+        binary = self.bundle.parent / "with-local-path"
+        fixture = b"/" + b"Users/" + b"release-builder/.cargo/registry/src/example.rs"
+        binary.write_bytes(self.binary.read_bytes() + b"\x00" + fixture)
+        output = self.bundle.parent / "invalid.zip"
+        result = subprocess.run(
+            [sys.executable, str(PACKAGER), "--binary", str(binary), "--output", str(output)],
+            capture_output=True, text=True, timeout=TIMEOUT,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("wfcore-server 含构建机绝对路径", result.stderr)
+        self.assertNotIn(fixture.decode(), result.stderr)
+        self.assertFalse(output.exists())
+
     def install(self, directory):
         with zipfile.ZipFile(self.bundle) as archive:
             self.assertEqual(archive.namelist(), ZIP_NAMES)

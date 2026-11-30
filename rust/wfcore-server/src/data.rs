@@ -398,10 +398,13 @@ pub(crate) fn invalid(message: impl Into<String>) -> Box<dyn Error + Send + Sync
 struct Fingerprint(u64);
 
 const SCORE_ALGORITHM: &[u8] = b"single-weapon-phase1-wfsim-cadence";
+const PACKAGE_REVISION: &[u8] = b"source-path-remap-1";
 
 impl Fingerprint {
     fn new() -> Self {
-        Self::with_algorithm(SCORE_ALGORITHM)
+        let mut fingerprint = Self::with_algorithm(SCORE_ALGORITHM);
+        fingerprint.update("package-revision", PACKAGE_REVISION);
+        fingerprint
     }
 
     fn with_algorithm(algorithm: &[u8]) -> Self {
@@ -430,11 +433,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frozen_data_uses_candidate_score_fingerprint() {
+    fn frozen_data_uses_release_fingerprint() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let data = EngineData::load(&root).expect("加载冻结数据");
-        assert_eq!(data.runtime_digest, "1db7b6b5a8695b87");
-        assert_eq!(data.health().engine_fingerprint, "1db7b6b5a8695b87");
+        assert_eq!(data.runtime_digest, "5d240974ca33c5b3");
+        assert_eq!(data.health().engine_fingerprint, "5d240974ca33c5b3");
     }
 
     #[test]
