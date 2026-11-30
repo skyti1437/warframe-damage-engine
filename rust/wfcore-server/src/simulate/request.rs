@@ -71,6 +71,9 @@ pub(super) struct Scenario<'a> {
     pub nearest: Option<f64>,
     pub policy: &'a str,
     pub gauge_heads: bool,
+    pub perfect_reload: bool,
+    pub beacon_guided: bool,
+    pub elemental_ammo: ElementalAmmo,
     pub state: Option<&'a Map<String, Value>>,
 }
 
@@ -123,6 +126,59 @@ fn check_keys(fields: &Map<String, Value>, allowed: &[&str], label: &str) -> Sim
     let mut unknown: Vec<_> = fields.keys().filter(|key| !allowed.contains(&key.as_str())).cloned().collect();
     unknown.sort_unstable();
     if unknown.is_empty() { Ok(()) } else { Err(format!("{label} 包含不支持的字段 {}", unknown.join(", "))) }
+}
+
+pub(super) const ZENISTAR: &str = "/Lotus/Weapons/Tenno/Melee/SunDialAxe/SundialAxeWeapon";
+pub(super) const BUZLOK: &str = "/Lotus/Weapons/Grineer/LongGuns/GrnGorgSniperRifle/GrnGorgSniperRifle";
+pub(super) const RECONIFEX: &str = "/Lotus/Weapons/Tenno/LongGuns/TnBeltFedRifle/TnBeltFedRifleWeapon";
+
+#[derive(Clone, Default)]
+pub(super) struct ElementalAmmo {
+    pub extra_hit: Option<(&'static str, f64)>,
+    pub fire_rate: f64,
+}
+
+pub(super) fn is_elemental_ammo(id: &str) -> bool {
+    matches!(id, "silken-stride" | "resupply" | "demonium-rune" | "sangodae" | "gastroparesis")
+}
+
+fn reconifex_ammo(external: &Value) -> SimResult<ElementalAmmo> {
+    if external.is_null() { return Ok(ElementalAmmo::default()); }
+    let entries = external.as_array().filter(|rows| rows.len() <= 40)
+        .ok_or("externalBuffs 必须是至多 40 项的数组")?;
+    let mut result = ElementalAmmo::default();
+    let mut priority = 0;
+    for entry in entries {
+        let entry = object(entry, "externalBuffs entry")?;
+        check_keys(entry, &["id", "strength", "element", "wallLatch"], "externalBuffs")?;
+        let id = entry.get("id").map_or("", text);
+        let strength = entry.get("strength").map_or(Ok(1.0), |v| number(v, "externalBuffs.strength", 0.0, 10.0))?;
+        let latch = boolean(entry.get("wallLatch"), "externalBuffs.wallLatch")?;
+        let (rank, kind, share) = match id {
+            "silken-stride" => (2, "DT_POISON", strength * if latch { 0.8 } else { 0.4 }),
+            "resupply" => {
+                let kind = match entry.get("element").map(text).unwrap_or("DT_FIRE") {
+                    "DT_FIRE" => "DT_FIRE", "DT_FREEZE" => "DT_FREEZE",
+                    "DT_ELECTRICITY" => "DT_ELECTRICITY", "DT_POISON" => "DT_POISON",
+                    _ => return Err("补给需要火、冰、电、毒之一".into()),
+                };
+                (1, kind, strength * 0.25)
+            }
+            "demonium-rune" => {
+                let share = strength * 0.30;
+                result.fire_rate = result.fire_rate.max(share);
+                (1, "DT_FIRE", share)
+            }
+            "sangodae" => (1, "DT_FREEZE", 0.5),
+            "gastroparesis" => (1, "DT_GAS", 0.75),
+            _ => return Err("当前模拟只接入侦察者的指定元素弹药".into()),
+        };
+        if share > 0.0 && rank >= priority {
+            result.extra_hit = Some((kind, share));
+            priority = rank;
+        }
+    }
+    Ok(result)
 }
 
 fn strip_ratio(body: &Map<String, Value>, key: &str, alias: &str) -> SimResult<f64> {
@@ -184,7 +240,7 @@ impl<'a> Request<'a> {
         if let Some(nested) = nested {
             check_keys(nested, &["aiming", "incarnonCycle", "heavyAttack", "distance", "nearestEnemyDistance",
                 "cloaked", "comboTier", "triggerPolicy", "detonationDelaySeconds", "detonationBatchSize",
-                "combatState", "modelSpread", "headshotChance", "companionPlayerStacks"], "scenario")?;
+                "combatState", "modelSpread", "headshotChance", "companionPlayerStacks", "perfectReload", "beaconGuided"], "scenario")?;
         }
         let scenario_value = |key: &str| nested.and_then(|s| s.get(key)).or_else(|| body.get(key));
         let optional_distance = |key| scenario_value(key).filter(|v| !v.is_null())
@@ -216,7 +272,9 @@ impl<'a> Request<'a> {
             }
             if let Some(v) = state.get("abilityUses") { integer(v, "combatState.abilityUses", 0, 100000)?; }
             if let Some(route) = state.get("meleeRoute") {
-                if !super::melee::ROUTES.contains(&text(route)) { return Err("meleeRoute 无效".into()); }
+                if text(route) == "disc" {
+                    if weapon["path"] != ZENISTAR || mode != 0 { return Err("圆盘路线只支持 Zenistar".into()); }
+                } else if !super::melee::ROUTES.contains(&text(route)) { return Err("meleeRoute 无效".into()); }
             }
             for key in ["meleeStance", "meleeCombo"] {
                 if state.get(key).is_some_and(|v| !v.is_string()) { return Err(format!("{key} 必须为字符串")); }
@@ -230,6 +288,13 @@ impl<'a> Request<'a> {
         optional_distance("detonationDelaySeconds")?;
         if let Some(v) = scenario_value("detonationBatchSize") { integer(v, "detonationBatchSize", 1, 8)?; }
         let combo_max = super::melee::max_starting_tier(&data.mechanics["melee-mechanics"], weapon);
+        let reconifex = weapon["path"] == RECONIFEX;
+        let perfect = scenario_value("perfectReload");
+        if !reconifex && perfect.is_some() { return Err("perfectReload 当前只支持侦察者".into()); }
+        let guided = scenario_value("beaconGuided");
+        if guided.is_some() && (weapon["path"] != BUZLOK || mode != 0) {
+            return Err("beaconGuided 当前只支持 Buzlok 主射击".into());
+        }
         let scenario = Scenario {
             aiming: boolean(scenario_value("aiming"), "aiming")?,
             cycle: boolean(scenario_value("incarnonCycle"), "incarnonCycle")?,
@@ -240,6 +305,9 @@ impl<'a> Request<'a> {
             distance: optional_distance("distance")?,
             nearest: optional_distance("nearestEnemyDistance")?,
             policy, gauge_heads, state,
+            perfect_reload: boolean(perfect, "perfectReload")?,
+            beacon_guided: boolean(guided, "beaconGuided")?,
+            elemental_ammo: if reconifex { reconifex_ammo(get("externalBuffs"))? } else { ElementalAmmo::default() },
         };
         let level = body.get("level").map_or(Ok(160), |v| integer(v, "level", 0, u64::MAX))?;
         let steel = boolean(body.get("steelPath"), "steelPath")?;
@@ -279,9 +347,8 @@ impl<'a> Request<'a> {
                 *polarity = v.clone();
             }
         }
-        if ["kitgunParts", "externalBuffs"].iter().any(|key| {
-            !get(key).is_null() && get(key).as_array().is_none_or(|v| !v.is_empty())
-        }) || !get("innateElement").is_null() {
+        let supplied = |key| !get(key).is_null() && get(key).as_array().is_none_or(|v| !v.is_empty());
+        if supplied("kitgunParts") || (!reconifex && supplied("externalBuffs")) || !get("innateElement").is_null() {
             return Err("当前模拟范围未支持此配装".into());
         }
         Ok(Self { body, melee, stance_polarity, weapon, mode, exported_mode_panel: false, target, damage_model, enhancements, enhancement_notes, level, steel,

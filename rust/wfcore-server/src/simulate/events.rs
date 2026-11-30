@@ -138,6 +138,8 @@ impl Effects {
             }
             let crux = arcane_status::crux(record);
             let path = text(&record["path"]);
+            // The perfect magazine is armed by the replay's completed reload.
+            if req.weapon["path"] == super::request::RECONIFEX && record["perfectReloadRange"].is_array() { continue; }
             for (index, condition) in crux.as_ref().map(std::slice::from_ref)
                 .unwrap_or_else(|| rows(&record["conditionalEffects"])).iter().enumerate() {
                 let from = condition["sourcePath"].as_str().unwrap_or(path);

@@ -113,7 +113,7 @@ impl Core {
     pub fn total_damage(&self) -> f64 {
         psum(self.damage_types.iter().map(|x| x.1))
     }
-    fn faction_mod(&self, tables: &TargetTables) -> f64 {
+    pub(crate) fn faction_mod(&self, tables: &TargetTables) -> f64 {
         let mut m = self.faction_all;
         if tables.target_faction {
             m *= self.faction_target;

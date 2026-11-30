@@ -411,7 +411,8 @@ impl Schedule {
     pub fn resolve(data: &EngineData, req: &Request<'_>, stance: &Value) -> SimResult<Option<Self>> {
         if !req.melee || (req.mode != 0 && !req.scenario.heavy) { return Ok(None); }
         let state = |key| req.scenario.state.and_then(|s| s.get(key)).unwrap_or(&Value::Null);
-        build(&data.mechanics["melee-mechanics"], req.weapon, state("meleeRoute").as_str(),
+        let route = state("meleeRoute").as_str().map(|route| if route == "disc" { "combo" } else { route });
+        build(&data.mechanics["melee-mechanics"], req.weapon, route,
             state("meleeStance").as_str().filter(|s| !s.is_empty()).or(stance["path"].as_str()), state("meleeCombo").as_str(),
             state("meleeTargetDistance").as_f64(), req.scenario.heavy)
     }

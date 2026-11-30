@@ -68,7 +68,15 @@ fn solve(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, m
     let innate = modular::innate(&body, &resolved)?;
     body.remove("innateElement");
     if !innate.is_null() { resolved["innateElements"] = json!([innate]); }
-    let external = body.remove("externalBuffs").unwrap_or(Value::Null);
+    let mut external = body.remove("externalBuffs").unwrap_or(Value::Null);
+    if resolved["path"] == super::request::RECONIFEX {
+        if let Some(selected) = external.as_array_mut().filter(|rows| rows.len() <= 40) {
+            let (ammo, other): (Vec<_>, Vec<_>) = std::mem::take(selected).into_iter()
+                .partition(|row| super::request::is_elemental_ammo(text(&row["id"])));
+            body.insert("externalBuffs".into(), json!(ammo));
+            *selected = other;
+        }
+    }
     let req = Request::parse_weapon(data, catalog, &body, &resolved)?;
     let availability = &raw_weapon["fireModes"][req.mode]["metricAvailability"][&scope.metric];
     if analysis.is_none() && parts.is_null() && availability["available"] != true {

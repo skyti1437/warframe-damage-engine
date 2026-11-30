@@ -474,7 +474,8 @@ struct ModeCache {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum ReplayPart { Radial(usize), Field, Terminal, StugEmbed, StugExplosion, StugChild }
+pub(super) enum ReplayPart { Radial(usize), Field, Terminal, StugEmbed, StugExplosion, StugChild,
+    DiscImpact, DiscBlast, DiscAura }
 
 #[derive(Clone)]
 pub(super) struct Weapon<'a> {
@@ -557,7 +558,13 @@ impl<'a> Weapon<'a> {
         }
         if !self.is_incarnon(index) {
             let battery = self.mechanics("battery-profiles");
-            if !battery.is_null() { profile["battery"] = battery.clone(); }
+            if !battery.is_null() {
+                profile["battery"] = battery.clone();
+                if self.path == "/Lotus/Weapons/Sentients/Shedu/SheduHeavyWeapon" {
+                    // WFSim Shedu battery: empty and partial waits are distinct.
+                    profile["battery"]["delayEmptySeconds"] = json!(1.0);
+                }
+            }
             if profile["reloadPerShell"].is_null() {
                 if let Some(shell) = self.mechanics("shell-reload-profiles").as_object() {
                     profile.as_object_mut().unwrap().extend(shell.clone());
@@ -586,7 +593,9 @@ impl<'a> Weapon<'a> {
             self.innate.iter().filter(|source| {
                 !truth(&source["fireModes"]) || rows(&source["fireModes"]).iter().any(|v| v == index)
             }).flat_map(|source| rows(&source["effects"]).iter()
-                .filter(|effect| is_weapon_effect(text(&effect["upgradeType"])))
+                .filter(|effect| is_weapon_effect(text(&effect["upgradeType"]))
+                    && (source["perfectReloadRange"].is_null() || self.req.scenario.perfect_reload
+                        || effect["upgradeType"] != "WEAPON_RELOAD_TIME"))
                 .map(|effect| Effect::export(effect, text(&source["path"]))))
                 .collect()
         })
@@ -806,8 +815,14 @@ impl<'a> Weapon<'a> {
         heavy: bool, skipped: &[String]) -> ModdedFields {
         let innate = self.innate_effects(index);
         let installed = || effects.iter().chain(innate);
-        let entries: Vec<_> = installed().filter(|effect| effect.upgrade != super::mod_runtime::CONSECUTIVE_DAMAGE)
+        let mut entries: Vec<_> = installed().filter(|effect| effect.upgrade != super::mod_runtime::CONSECUTIVE_DAMAGE)
             .enumerate().map(|(index, effect)| (effect.classify(index, self.req, heavy), effect.value)).collect();
+        let fire_rate = self.req.scenario.elemental_ammo.fire_rate;
+        if fire_rate > 0.0 {
+            let effect = Effect::export(&json!({"upgradeType": "WEAPON_FIRE_RATE",
+                "operation": "STACKING_MULTIPLY", "valuePerRank": fire_rate}), "external:demonium-rune");
+            entries.push((effect.classify(entries.len(), self.req, heavy), effect.value));
+        }
         let mut fields = mods::apply_prepared_mods(prep, &entries, skipped.to_vec(), status_count);
         if index == 2 && self.profile(index)["onosCharge"].is_object() {
             fields.ammo_cost = num(&self.profile(index)["onosCharge"]["powerCost"]);

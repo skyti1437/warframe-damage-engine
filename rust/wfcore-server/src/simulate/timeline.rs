@@ -115,6 +115,7 @@ impl Provider<'_> {
                 packet.fields.native_forced_procs.push(("DT_IMPACT".into(), 1.0));
             }
         }
+        packet.requires_full_ammo |= profile["battery"]["regenPerSecond"].is_number();
         packet.charge_before_fire = truth(&profile["charge"]["beforeFire"]);
         packet.native_cooldown = num(&mode["nativeFireCooldownSeconds"]);
         let stug = &profile["stackable"];
@@ -243,6 +244,35 @@ impl Provider<'_> {
         Ok(packet)
     }
 
+    fn zenistar_disc(&self, req: &Request<'_>) -> SimResult<Option<replay::ZenistarDiscSpec>> {
+        let route = req.scenario.state.and_then(|state| state.get("meleeRoute")).and_then(Value::as_str);
+        if self.weapon.path != super::request::ZENISTAR || req.mode != 0
+            || !matches!(route, None | Some("disc")) || self.schedule.is_none() {
+            return Ok(None);
+        }
+        let defs = [
+            (ReplayPart::DiscImpact, "impact", 75.0, 0.15),
+            (ReplayPart::DiscBlast, "heat", 350.0, 0.15),
+            (ReplayPart::DiscAura, "heat", 50.0, 0.50),
+        ];
+        let mut ids = Vec::with_capacity(defs.len());
+        for (kind, element, amount, status) in defs {
+            let damage = Map::from_iter([(element.to_owned(), json!(amount))]);
+            let part = json!({"damage": damage, "crit_chance": 0.1, "crit_multiplier": 2.0,
+                "status_chance": status, "takes_multishot": false});
+            let mut packet = self.part(0, &self.weapon.modes[0], &self.effects.static_terms, &part, kind, 0.0)?;
+            if kind == ReplayPart::DiscImpact { packet.radial = false; }
+            ids.push(self.views.borrow_mut().push(packet));
+        }
+        let distance = req.scenario.state.and_then(|state| state.get("meleeTargetDistance"))
+            .and_then(Value::as_f64).or(req.scenario.distance).unwrap_or(0.0);
+        Ok(Some(replay::ZenistarDiscSpec {
+            impact: ids[0], blast: ids[1], aura: ids[2], wait_only: req.scenario.heavy,
+            target_in_range: distance <= 9.0, duration_per_combo: 10.0, windup: 0.7,
+            base_attack_speed: 5.0 / 6.0, deployed_speed_bonus: 0.50,
+        }))
+    }
+
     fn audited(&self, part: &Value) -> bool {
         let audit = &self.weapon.data.mechanics["damage-event-producers"];
         let producers = &audit["delayedRadialProducers"][text(&part["nativeSource"])];
@@ -335,6 +365,13 @@ impl ReplayProvider for Provider<'_> {
 
     fn native_radial_groups(&self) -> bool { true }
 
+    fn elemental_ammo(&self, types: &mut Types) -> (Option<(replay::D, f64)>, Option<(replay::D, f64)>) {
+        let scenario = &self.weapon.req.scenario;
+        let supplied = scenario.elemental_ammo.extra_hit.map(|(kind, share)| (types.id(kind), share));
+        let on_reload = scenario.perfect_reload.then(|| (types.id("DT_FIRE"), 0.25));
+        (supplied, on_reload)
+    }
+
     fn hit_spec(&self, id: i64, types: &mut Types) -> ReplayResult<replay::HitSpec> {
         let mut hit = self.schedule.expect("命中必有近战路线").hit(id, types);
         if hit.can_crit { hit.duplicate = self.duplicate; }
@@ -360,6 +397,9 @@ impl ReplayProvider for Provider<'_> {
         stats.contact_shiver_scale = packet.shiver_scale;
         stats.charge_pool_cost = if packet.mode == 2 { self.onos_cost.unwrap_or(1.0) } else { 1.0 };
         stats.cedo_glaive = packet.cedo_glaive;
+        if self.weapon.path == super::request::BUZLOK && packet.mode == 0 {
+            stats.scoped_hit_probability = packet.fields.hit_probability;
+        }
         stats.status_group = Some(packet.mode);
         stats.requires_full_ammo = packet.requires_full_ammo;
         Ok(stats)
@@ -545,6 +585,14 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
         beam_ramps: [calibrated_beam(weapon, 0), calibrated_beam(weapon, req.mode)],
         pellet_spool: pellet_spool(weapon, req.mode), views: RefCell::new(Views::default()) };
     let (initial, _) = provider.view(if schedule.is_some() { 0 } else { req.mode }, false, &initial_stacks, false, false, 0.0, 0.0)?;
+    let buzlok_primary = weapon.path == super::request::BUZLOK && req.mode == 0;
+    let beacon = if buzlok_primary && req.scenario.beacon_guided {
+        let (object, _) = provider.view(1, false, &initial_stacks, false, false, 0.0, 0.0)?;
+        Some(replay::BeaconSpec {
+            object, duration: 20.0, crit_bonus: 0.50, travel: req.scenario.distance.unwrap_or(0.0) / 200.0,
+        })
+    } else { None };
+    let zenistar_disc = provider.zenistar_disc(req)?;
     let tier_keys: Vec<_> = effects.tier_terms.iter().enumerate()
         .map(|(i, (key, cap, _))| (effects.sources.len() + i, key.clone(), *cap)).collect();
     let has_co = |e: &Effect| matches!(e.upgrade.as_str(),
@@ -596,8 +644,12 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
             burst_incarnon: selected_burst, burst_rate_incarnon: Some(num(&weapon.modes[req.mode]["fireRate"])),
             target_faction: target.faction.to_owned(), faction_bracket: target.bracket,
             tables: target.tables(&types, None, Vec::new()),
-            battery: battery["regenPerSecond"].as_f64().map(|regen| (num(&battery["delayEmptySeconds"]), regen, num(&battery["delayPartialSeconds"]))),
-            rate_spool,
+            battery: battery["regenPerSecond"].as_f64().map(|regen| {
+                (num(&battery["delayEmptySeconds"]), num(&battery["delayPartialSeconds"]), regen)
+            }),
+            rate_spool, beacon, zenistar_disc,
+            shot_combo: (buzlok_primary && req.scenario.aiming)
+                .then(|| replay::ShotCombo::new(false, 5.0, 3.0, 0.5, 3.0).resetting()),
             shell: shell["reloadPerShell"].as_f64().map(|v| (num(&shell["reloadStart"]), v, num(&shell["reloadEnd"]))),
             shell_mode_switch: truth(&shell["modeSwitchLoadsShell"]), cycle,
             head: req.aim, status_rate_multiplier: if schedule.is_some() { 1.0 } else { status_rate },
@@ -793,6 +845,30 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
             "context": {"enemyPath": enemy["path"], "enemyName": if truth(&enemy["nameZh"]) { &enemy["nameZh"] } else { &enemy["nameEn"] },
                 "level": level, "steelPath": steel, "enhancements": enhancements},
         });
+        if let Some(disc) = zenistar_disc {
+            result["fieldDuration"] = details.zenistar_deployments.first().map_or(Value::Null, |e| json!(e.1 - e.0));
+            result["zenistarDisc"] = json!({"deployedAttackSpeedBonus": disc.deployed_speed_bonus,
+                "deployments": details.zenistar_deployments.iter().map(|&(start, end, combo)|
+                    json!({"time": start, "expires": end, "comboMultiplier": combo})).collect::<Vec<_>>(),
+                "auraTicks": details.zenistar_ticks});
+        }
+        if buzlok_primary {
+            if req.scenario.aiming {
+                result["sniperCombo"] = json!({"minimumHits": 5, "durationSeconds": 3, "resetsCompletely": true,
+                    "events": details.scoped_combo_events});
+            }
+            if let Some(spec) = beacon {
+                result["beacon"] = json!({"durationSeconds": spec.duration, "flatCritChance": spec.crit_bonus,
+                    "events": details.beacon_events});
+            }
+        }
+        if weapon.path == super::request::RECONIFEX {
+            result["perfectReload"] = json!(req.scenario.perfect_reload);
+            result["elementalAmmoDamage"] = named(details.elemental_ammo_damage);
+        }
+        if battery["regenPerSecond"].is_number() {
+            result["batteryRecharges"] = json!(details.recharges);
+        }
         if is_cedo {
             result["cedoGlaive"] = json!({"sampleEvents": details.cedo_events.iter().map(|(time, element, weight)|
                 json!({"time": time, "element": element, "weight": weight})).collect::<Vec<_>>(),

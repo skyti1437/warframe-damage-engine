@@ -328,6 +328,82 @@ class Phase2bSimulateTests(unittest.TestCase):
         for row in results[::2]:
             self.assertIn("同一 MOD 家族", row["response"]["error"]["message"])
 
+    def test_shedu_partial_recharge_sustains_fire_below_break_even(self):
+        body = {
+            "weapon": "/Lotus/Weapons/Sentients/Shedu/SheduHeavyWeapon",
+            "enemy": TARGET, "windowSeconds": 180, "level": 170,
+        }
+        cases = [
+            {"id": "stock", "body": body},
+            {"id": "slower", "body": {**body, "riven": {"stats": [
+                {"code": "R", "value": 15, "negative": True},
+            ]}}},
+            {"id": "reload", "body": {**body, "riven": {"stats": [
+                {"code": "F", "value": 100},
+            ]}}},
+        ]
+        results = self.simulate(cases)
+        self.assertEqual([r["status"] for r in results], [200] * 3, results)
+        stock, slower, reload = [r["response"] for r in results]
+        self.assertEqual(stock["moddedStats"]["reload_time"], 1.25)
+        self.assertEqual(reload["moddedStats"]["reload_time"], 0.75)
+        timeline = slower["benchmarkTimeline"]
+        self.assertEqual((timeline["shots"], timeline["batteryRecharges"]), (383, 0))
+        self.assertEqual(min(point["ammo"] for point in timeline["points"]), 6.0)
+
+    def test_reconifex_perfect_magazine_loses_priority_to_silken_stride(self):
+        body = {
+            "weapon": "/Lotus/Weapons/Tenno/LongGuns/TnBeltFedRifle/TnBeltFedRifleWeapon",
+            "enemy": TARGET, "level": 1, "windowSeconds": 60,
+            "damageModel": "custom", "defenseSnapshot": {"health": 1e7, "shield": 0,
+                "armour": 0, "baseLevel": 1, "healthType": "RK_FLESH",
+                "armourType": "RK_FERRITE_ARMOR", "shieldType": "RK_SHIELD"},
+            "riven": {"stats": [{"code": "2", "value": 100, "negative": True}]},
+        }
+        cases = [
+            {"id": "normal", "body": {**body, "scenario": {"perfectReload": False}}},
+            {"id": "perfect", "body": {**body, "scenario": {"perfectReload": True}}},
+            {"id": "priority", "body": {**body, "scenario": {"perfectReload": True},
+                "externalBuffs": [{"id": "silken-stride"}, {"id": "resupply", "element": "DT_FREEZE"}]}},
+        ]
+        results = self.simulate(cases)
+        self.assertEqual([r["status"] for r in results], [200] * 3, results)
+        normal, perfect, priority = [r["response"] for r in results]
+        self.assertEqual([v["moddedStats"]["reload_time"] for v in (normal, perfect, priority)], [5, 1.1, 1.1])
+        normal, perfect, priority = [v["benchmarkTimeline"] for v in (normal, perfect, priority)]
+        self.assertEqual(normal["procCounts"], {})
+        self.assertEqual(perfect["procCounts"], {"DT_FIRE": 263.0})
+        self.assertGreater(perfect["elementalAmmoDamage"]["DT_FIRE"], 0.0)
+        self.assertEqual(priority["procCounts"], {"DT_POISON": 463.0})
+        self.assertEqual(set(priority["elementalAmmoDamage"]), {"DT_POISON"})
+
+    def test_zenistar_deploys_a_combo_scaled_disc(self):
+        body = {"weapon": "/Lotus/Weapons/Tenno/Melee/SunDialAxe/SundialAxeWeapon",
+                "enemy": TARGET, "level": 170, "windowSeconds": 12}
+        cases = [{"id": str(tier), "body": {**body, "scenario": {"heavyAttack": True, "comboTier": tier,
+                  "combatState": {"meleeRoute": "disc"}}}} for tier in (0, 2, 6, 11)]
+        results = self.simulate(cases)
+        self.assertEqual([r["status"] for r in results], [200] * 4, results)
+        for row, duration in zip(results, (10, 30, 70, 120), strict=True):
+            with self.subTest(case=row["id"]):
+                timeline = row["response"]["benchmarkTimeline"]
+                self.assertAlmostEqual(timeline["fieldDuration"], duration)
+                self.assertEqual(timeline["zenistarDisc"]["deployedAttackSpeedBonus"], 0.50)
+                self.assertGreater(timeline["zenistarDisc"]["auraTicks"], 0)
+
+    def test_buzlok_beacon_marks_the_target_before_guided_fire(self):
+        body = {"weapon": "/Lotus/Weapons/Grineer/LongGuns/GrnGorgSniperRifle/GrnGorgSniperRifle",
+                "enemy": TARGET, "level": 170, "windowSeconds": 4, "scenario": {"aiming": True}}
+        cases = [{"id": str(guided), "body": {**body, "scenario": {**body["scenario"], "beaconGuided": guided}}}
+                 for guided in (False, True)]
+        results = self.simulate(cases)
+        self.assertEqual([r["status"] for r in results], [200, 200], results)
+        normal, guided = [r["response"]["benchmarkTimeline"] for r in results]
+        self.assertEqual(guided["beacon"]["flatCritChance"], 0.50)
+        self.assertEqual(guided["beacon"]["events"][:2], [[0.0, "fired", 1.0], [0.0, "marked", 20.0]])
+        self.assertTrue(guided["sniperCombo"]["resetsCompletely"])
+        self.assertGreater(guided["directWindow"], normal["directWindow"])
+
     def test_onos_ramps_over_eight_ticks_then_spends_fifty_charges(self):
         weapon = "/Lotus/Weapons/Thanotech/EntratiWristGun/EntratiWristGunWeapon"
         common = {

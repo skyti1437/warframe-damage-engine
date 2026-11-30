@@ -153,6 +153,9 @@ pub trait ReplayProvider {
     fn melee_starting_tier(&self) -> u64 { 0 }
     fn onos_release_cost(&self) -> Option<f64> { None }
     fn native_radial_groups(&self) -> bool { false }
+    fn elemental_ammo(&self, _types: &mut Types) -> (Option<(D, f64)>, Option<(D, f64)>) {
+        (None, None)
+    }
     fn check_signals(&self) -> ReplayResult<()> {
         Ok(())
     }
@@ -351,6 +354,7 @@ pub struct Stats {
     pub ammo_pool_damage_bonus: f64,
     pub charge_pool_cost: f64,
     pub cedo_glaive: bool,
+    pub scoped_hit_probability: f64,
     pub status_group: Option<usize>,
     /// 异况超量效果组由（操作，值）组成，非空时该视图随活跃状态种数变化。
     pub co_bucket: Vec<(u8, f64)>,
@@ -420,6 +424,10 @@ enum Kind {
     BlastAll,
     IndependentDot(usize),
     GroupedDot(D, u64),
+    DetachedGas(i64, u64),
+    BeaconImpact(usize),
+    ZenistarDeploy,
+    ZenistarTick(usize, f64),
     Dot(D, f64, f64, u8),
     Actor(String),
     Energy(usize),
@@ -736,6 +744,10 @@ struct Replay<'a> {
     armour_bypass: Vec<D>,
     shield_bypass: Vec<D>,
     extra_hits: Vec<(D, f64)>,
+    supplied_ammo: Option<(D, f64)>,
+    perfect_reload_ammo: Option<(D, f64)>,
+    perfect_ammo_loaded: bool,
+    elemental_ammo_damage: FxIndexMap<D, f64>,
     extra_scale: f64,
     weapon_slot: String,
     distance: Option<f64>,
@@ -757,6 +769,15 @@ struct Replay<'a> {
     spool_events: Vec<SpoolEvent>,
     shell: Option<(f64, f64, f64)>,
     shot_combo: Option<ShotCombo>,
+    beacon: Option<BeaconSpec>,
+    zenistar_disc: Option<ZenistarDiscSpec>,
+    disc_until: f64,
+    disc_initialized: bool,
+    zenistar_deployments: Vec<(f64, f64, f64)>,
+    zenistar_ticks: u64,
+    beacon_until: f64,
+    beacon_events: Vec<(f64, &'static str, f64)>,
+    scoped_combo_events: Vec<(f64, f64, f64)>,
     reload_after_every_shot: bool,
     refill_growth: bool,
     restore: Option<Restore>,
@@ -810,6 +831,7 @@ struct Replay<'a> {
     batch_status_absence: Option<FxIndexMap<D, f64>>,
     projectile_impacts: u64,
     proc_piles: FxIndexMap<D, ProcPile>,
+    detached_gas: FxIndexMap<i64, ProcPile>,
     native_radial_groups: bool,
     magnetic_arrivals: Vec<MagneticArrival>,
     dots: Vec<DotInstance>,
@@ -2356,6 +2378,12 @@ impl Replay<'_> {
             self.signal("on-shield-broken", t, 1.0);
             if killed { return Ok(true); }
         }
+        if weapon_source && source == DIRECT && !extra {
+            let ammo = self.supplied_ammo.or(self.perfect_reload_ammo.filter(|_| self.perfect_ammo_loaded));
+            if let (Some((kind, share)), Some(part)) = (ammo, self.proc_source) {
+                if self.copied_ammo_hit(part, kind, share, vector, t, weak_kill, cv2)? { return Ok(true); }
+            }
+        }
         if weapon_source && !self.extra_hits.is_empty() && source == DIRECT && !extra {
             let trigger = psum(vector.iter().map(|x| x.1));
             for i in 0..self.extra_hits.len() {
@@ -2368,6 +2396,44 @@ impl Replay<'_> {
                 }
             }
         }
+        Ok(false)
+    }
+
+    fn copied_ammo_hit(&mut self, part: usize, kind: D, share: f64, hit: &Vector, t: f64, weak: WeakKill, cv2: f64)
+        -> ReplayResult<bool> {
+        let view = &self.stats[part];
+        if view.radial_only || view.multishot <= 0.0 { return Ok(false); }
+        let seed = psum(hit.iter().map(|entry| entry.1)) * share;
+        if seed <= 0.0 { return Ok(false); }
+        let extra = seed * view.core.faction_mod(&self.tables);
+        let before = self.totals[DIRECT];
+        let killed = self.take(&vec![(kind, extra)], t, DIRECT, weak, cv2, true)?;
+        *self.elemental_ammo_damage.entry(kind).or_insert(0.0) += self.totals[DIRECT] - before;
+        if killed { return Ok(true); }
+
+        let per_hit = seed / self.stats[part].multishot;
+        let status_part = self.derive(part, if kind == FIRE { 57 } else { 58 }, per_hit, |view| {
+            view.damage_types = vec![(kind, per_hit)];
+            view.core.damage_types = view.damage_types.clone();
+            view.core.dot_base_damage = Some(per_hit);
+            view.status_chance = 0.0;
+            view.core.status_chance = 0.0;
+            view.crit_chance = 0.0;
+            view.core.crit_chance = 0.0;
+            view.crit_multiplier = 1.0;
+            view.core.crit_multiplier = 1.0;
+            view.victim_low_health_multiplier = 1.0;
+            view.victim_full_crit_chance = 0.0;
+            view.native_forced_procs = vec![(kind, 1.0)];
+            view.core.native_forced_procs = view.native_forced_procs.clone();
+            view.core.extra_hits.clear();
+            view.core.independent_proc_chances.clear();
+            view.core.crit_proc_chances.clear();
+            view.core.falloff_multiplier = 1.0;
+        });
+        let key = self.packet(status_part, 0.0)?;
+        self.add_procs(status_part, 0.0, t, key)?;
+        self.proc_source = Some(part);
         Ok(false)
     }
 
@@ -2402,6 +2468,7 @@ impl Replay<'_> {
         self.pools = self.full;
         self.states.clear();
         self.magnetic_arrivals.clear();
+        self.beacon_until = f64::NEG_INFINITY;
         for pool in self.pooled.iter_mut() {
             pool.reset();
         }
@@ -2411,6 +2478,15 @@ impl Replay<'_> {
         if let Some(batch) = &mut self.batch_status_absence { batch.clear(); }
         self.attribution.reset();
         self.frozen_until = -1.0;
+        if self.native_radial_groups {
+            if let Some(pile) = self.proc_piles.shift_remove(&GAS) {
+                if let Some(next) = pile.next {
+                    let token = pile.token;
+                    self.detached_gas.insert(self.gen, pile);
+                    self.push(next, Kind::DetachedGas(self.gen, token), None);
+                }
+            }
+        }
         for pile in self.proc_piles.values_mut() { pile.reset(); }
         self.blast_procs.clear();
         self.heat_token += 1;
@@ -3145,7 +3221,8 @@ impl Replay<'_> {
 
     fn may_overkill(&mut self, shot: ProjectileBatch) -> ReplayResult<bool> {
         if self.ehp <= 0.0 { return Ok(false); }
-        if self.empowered.is_some() || self.fortifier.is_some() || !self.extra_hits.is_empty() {
+        if self.empowered.is_some() || self.fortifier.is_some() || !self.extra_hits.is_empty()
+            || self.supplied_ammo.is_some() || self.perfect_ammo_loaded {
             return Ok(true);
         }
         let key = self.packet(shot.part, shot.aim)?;
@@ -3431,12 +3508,51 @@ pub struct ShotCombo {
     pub tier_factor: f64,
     count: f64,
     last_hit: f64,
+    reset_all: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct BeaconSpec {
+    pub object: ObjectId,
+    pub duration: f64,
+    pub crit_bonus: f64,
+    pub travel: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct ZenistarDiscSpec {
+    pub impact: ObjectId,
+    pub blast: ObjectId,
+    pub aura: ObjectId,
+    pub wait_only: bool,
+    pub target_in_range: bool,
+    pub duration_per_combo: f64,
+    pub windup: f64,
+    pub base_attack_speed: f64,
+    pub deployed_speed_bonus: f64,
 }
 
 impl ShotCombo {
     pub fn new(incarnon: bool, min: f64, seconds: f64, tier_bonus: f64, tier_factor: f64) -> Self {
-        Self { incarnon, min, seconds, tier_bonus, tier_factor, count: 0.0, last_hit: 0.0 }
+        Self { incarnon, min, seconds, tier_bonus, tier_factor, count: 0.0, last_hit: 0.0, reset_all: false }
     }
+
+    pub fn resetting(mut self) -> Self {
+        self.reset_all = true;
+        self
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn scoped_combo_can_fully_reset_on_miss_or_expiry() {
+    let mut combo = ShotCombo::new(false, 5.0, 3.0, 0.5, 3.0).resetting();
+    for time in [0.0, 0.1, 0.2, 0.3] { assert_eq!(combo.shot(time, 1.0), 1.0); }
+    assert_eq!(combo.shot(0.4, 1.0), 1.5);
+    assert_eq!(combo.shot(0.5, 0.0), 1.0);
+    for time in [1.0, 1.1, 1.2, 1.3] { assert_eq!(combo.shot(time, 1.0), 1.0); }
+    assert_eq!(combo.shot(1.4, 1.0), 1.5);
+    assert_eq!(combo.shot(4.4, 1.0), 1.0);
 }
 
 impl ShotCombo {
@@ -3458,11 +3574,17 @@ impl ShotCombo {
             return self.count;
         }
         let lost = ((t - self.last_hit) / self.seconds + 1e-9).floor();
-        if lost > 0.0 { pmax(0.0, self.count - lost) } else { self.count }
+        if lost <= 0.0 { self.count }
+        else if self.reset_all { 0.0 }
+        else { pmax(0.0, self.count - lost) }
     }
     fn shot(&mut self, t: f64, pellets: f64) -> f64 {
         let now = self.at(t);
         let pellets = pmax(pellets, 0.0);
+        if self.reset_all && pellets == 0.0 {
+            self.count = 0.0;
+            return 1.0;
+        }
         let whole = pellets.floor();
         let part = pellets - whole;
         // 先计入命中，再结算本次连击倍率（sniper.py，WFSim M118）。
@@ -3847,6 +3969,57 @@ impl Replay<'_> {
             }
             match event.kind {
                 Kind::Sample => self.sample(t),
+                Kind::BeaconImpact(part) => {
+                    let key = self.packet(part, 0.0)?;
+                    let vector = self.packets[&key].vector.clone();
+                    self.proc_source = Some(part);
+                    if !self.take(&vector, t, DIRECT, WeakKill::Flag(false), 0.0, false)? {
+                        let duration = self.beacon.unwrap().duration;
+                        self.beacon_until = t + duration;
+                        if self.timeline.is_some() {
+                            self.beacon_events.push((t, "marked", self.beacon_until));
+                        }
+                    }
+                }
+                Kind::ZenistarDeploy => {
+                    let disc = self.zenistar_disc.unwrap();
+                    let active = self.model(t)?.0;
+                    let spec = self.melee.as_ref().unwrap();
+                    if !self.disc_initialized {
+                        let initial = self.stats[active].initial_combo.floor();
+                        let starting = self.provider.melee_starting_tier();
+                        let selected = if starting > 0 { spec.base_hits + (starting - 1) as f64 * spec.tier_step } else { 0.0 };
+                        self.melee_count = initial.max(selected).min(spec.cap);
+                        self.disc_initialized = true;
+                    }
+                    let combo = spec.multiplier(self.melee_count);
+                    self.melee_count *= self.stats[active].heavy_attack_efficiency.clamp(0.0, 0.90);
+                    self.melee_combo_at = t;
+                    self.disc_until = t + disc.duration_per_combo * combo;
+                    self.attacks += 1;
+                    if self.timeline.is_some() {
+                        self.zenistar_deployments.push((t, self.disc_until, combo));
+                    }
+                    if disc.target_in_range {
+                        let impact = self.view(disc.impact)?;
+                        let blast = self.view(disc.blast)?;
+                        let aura = self.view(disc.aura)?;
+                        self.radial_hit_at(impact, 1.0, t, true, None, 0.0)?;
+                        self.radial_hit_at(blast, 1.0, t, false, None, 0.0)?;
+                        self.push(t, Kind::ZenistarTick(aura, combo), None);
+                    }
+                    let next = if disc.wait_only { self.disc_until } else { t };
+                    self.push(next, Kind::Fire, None);
+                }
+                Kind::ZenistarTick(part, combo) => {
+                    if t >= self.disc_until - 1e-9 { continue; }
+                    self.radial_hit_at(part, combo, t, false, None, 0.0)?;
+                    self.zenistar_ticks += 1;
+                    let disc = self.zenistar_disc.unwrap();
+                    let active = self.model(t)?.0;
+                    let speed = self.stats[active].fire_rate / disc.base_attack_speed;
+                    if speed > 0.0 { self.push(t + 1.0 / speed, Kind::ZenistarTick(part, combo), None); }
+                }
                 Kind::MeleeBuffBoundary => { self.melee_buff_boundary=f64::INFINITY; }
                 Kind::MeleeRecovery(token,snap) => {
                     if token != self.melee_recovery_token { continue; }
@@ -3919,6 +4092,26 @@ impl Replay<'_> {
                                 en.advance_probability(t, None, self.blasts[i].hit_probability);
                             }
                         }
+                    }
+                }
+                Kind::DetachedGas(host, token) => {
+                    let Some(pile) = self.detached_gas.get_mut(&host) else { continue; };
+                    let (ticks, schedule) = pile.grouped_tick(t, token);
+                    if let Some((when, token)) = schedule {
+                        self.push(when, Kind::DetachedGas(host, token), None);
+                    } else {
+                        self.detached_gas.shift_remove(&host);
+                    }
+                    // 本地回放的替换目标与原目标同位置。只发送伤害脉冲，不给替换目标登记异常。
+                    for tick in ticks {
+                        if tick.damage <= 0.0 { continue; }
+                        self.damage_origin = tick.origin;
+                        self.proc_source = tick.source;
+                        let killed = self.take(&vec![(GAS, tick.damage)], t, DOT,
+                            WeakKill::Value(tick.weak_damage / tick.damage), 1.0 / pmax(tick.count, 1e-9), false)?;
+                        self.damage_origin = None;
+                        self.proc_source = None;
+                        if killed { break; }
                     }
                 }
                 Kind::GroupedDot(d, token) => {
@@ -4228,6 +4421,7 @@ impl Replay<'_> {
                     self.reload_shell_events.push((t, amount, "reload", self.form));
                 }
                 Kind::ReloadComplete(was_empty) => {
+                    self.perfect_ammo_loaded = self.perfect_reload_ammo.is_some();
                     if self.field_duration.is_some() && was_empty {
                         self.field_duration_ready = true;
                     }
@@ -4249,15 +4443,38 @@ impl Replay<'_> {
                         continue;
                     }
                     let (active, _) = self.model(t)?;
-                    let a = &self.stats[active];
                     let magazine_form = self.magazine_form();
+                    if let Some(disc) = self.zenistar_disc.filter(|_| t >= self.disc_until) {
+                        let charge = self.stats[active].heavy_charge_speed.max(1e-9);
+                        self.push(t + disc.windup / charge, Kind::ZenistarDeploy, None);
+                        continue;
+                    }
+                    if let Some(beacon) = self.beacon.filter(|_| t >= self.beacon_until) {
+                        let part = self.view(beacon.object)?;
+                        let cost = self.stats[part].ammo_cost.max(1.0);
+                        if self.ammo >= cost {
+                            self.ammo -= cost;
+                            self.attacks += 1;
+                            last_fire_time = t;
+                            if self.timeline.is_some() {
+                                self.beacon_events.push((t, "fired", cost));
+                            }
+                            let landing = t + beacon.travel;
+                            self.push(landing, Kind::BeaconImpact(part), Some(self.gen));
+                            self.push(pmax(t + 1.0 / self.stats[part].fire_rate, landing), Kind::Fire, None);
+                            continue;
+                        }
+                    }
+                    let a = &self.stats[active];
                     self.last_round = magazine_form
                         && a.magazine > 0.0 && self.ammo > 0.0 && self.ammo <= pmax(a.ammo_cost, 1.0) + 1e-9;
                     let (mut active, radial) = self.model(t)?;
                     if self.projectile_sequence_length > 0 && self.stats[active].multishot != 1.0 {
                         return Err(unsupported("companion-projectile-sequence-multishot-unmodeled"));
                     }
-                    let speed = self.stats[active].fire_rate;
+                    let disc_speed = self.zenistar_disc.filter(|_| t < self.disc_until)
+                        .map_or(0.0, |disc| disc.base_attack_speed * disc.deployed_speed_bonus);
+                    let speed = self.stats[active].fire_rate + disc_speed;
                     if speed <= 0.0 {
                         continue;
                     }
@@ -4271,15 +4488,17 @@ impl Replay<'_> {
                             None => {
                                 let spec = self.melee.as_ref().unwrap();
                                 let initial = pmin((pmax(0.0, self.stats[active].initial_combo) as f32).trunc() as f64, spec.cap);
-                                self.melee_count = initial;
-                                let starting_tier = self.provider.melee_starting_tier();
-                                if starting_tier > 0 {
-                                    let points = spec.base_hits + (starting_tier - 1) as f64 * spec.tier_step;
-                                    self.melee_count = pmax(initial, pmin(spec.cap, points));
+                                if self.zenistar_disc.is_none() {
+                                    self.melee_count = initial;
+                                    let starting_tier = self.provider.melee_starting_tier();
+                                    if starting_tier > 0 {
+                                        let points = spec.base_hits + (starting_tier - 1) as f64 * spec.tier_step;
+                                        self.melee_count = pmax(initial, pmin(spec.cap, points));
+                                    }
                                 }
                                 let (active, speed) = if self.melee_count >= spec.base_hits {
                                     let (active, _) = self.model(t)?;
-                                    (active, self.stats[active].fire_rate)
+                                    (active, self.stats[active].fire_rate + disc_speed)
                                 } else { (active, speed) };
                                 self.melee_combo_at = t;
                                 let (charge, projectile) =
@@ -4653,6 +4872,17 @@ impl Replay<'_> {
                             v.drop_private();
                         });
                     }
+                    let guided = self.beacon.filter(|_| t < self.beacon_until);
+                    if let Some(beacon) = guided {
+                        active = self.derive(active, 59, beacon.crit_bonus, |view| {
+                            view.crit_chance += beacon.crit_bonus;
+                            view.core.crit_chance += beacon.crit_bonus;
+                            if view.scoped_hit_probability > 0.0 && view.scoped_hit_probability < 1.0 {
+                                view.multishot /= view.scoped_hit_probability;
+                                view.core.multishot = view.multishot;
+                            }
+                        });
+                    }
                     let physical_first_round = first_round;
                     let refreshed_contact_first_factor=if first_round && self.provider.has_refresh(self.stats[active].obj)? {1.0+self.stats[active].first_shot_damage_bonus}else{1.0};
                     if first_round && self.stats[active].first_shot_damage_bonus != 0.0 {
@@ -4717,7 +4947,16 @@ impl Replay<'_> {
                     let mut sniper_factor = 1.0;
                     if !radial_only && (!self.incarnon_form() || self.shot_combo.as_ref().is_some_and(|c| c.incarnon)) {
                         if let Some(combo) = self.shot_combo.as_mut() {
-                            sniper_factor = combo.shot(t, hit_count);
+                            let hits = if combo.reset_all && guided.is_none()
+                                && self.stats[active].scoped_hit_probability < 1.0 {
+                                let chance = self.stats[active].scoped_hit_probability;
+                                let sample = ((self.attacks as f64 + 0.5) * 0.6180339887498949).fract();
+                                if sample < chance && chance > 0.0 { hit_count / chance } else { 0.0 }
+                            } else { hit_count };
+                            sniper_factor = combo.shot(t, hits);
+                            if combo.reset_all && self.timeline.is_some() && self.scoped_combo_events.len() < 512 {
+                                self.scoped_combo_events.push((t, combo.count, sniper_factor));
+                            }
                         }
                     }
                     self.snapshot_victim_procs(t);
@@ -5195,7 +5434,7 @@ impl Replay<'_> {
                         if now_state != speed_state {
                             // 若本次命中改变增益，下次挥击读取新的速度。
                             after = self.model(t)?.0;
-                            speed = self.stats[after].fire_rate;
+                            speed = self.stats[after].fire_rate + disc_speed;
                         }
                         let charge = self.stats[after].heavy_charge_speed;
                         let projectile = self.stats[after].projectile_speed_multiplier;
@@ -5262,6 +5501,8 @@ pub struct TrajectoryInput {
     pub rate_spool: Option<RateSpoolSpec>,
     pub shell: Option<(f64, f64, f64)>,
     pub shot_combo: Option<ShotCombo>,
+    pub beacon: Option<BeaconSpec>,
+    pub zenistar_disc: Option<ZenistarDiscSpec>,
     pub restore: Option<Restore>,
     pub target_faction: String,
     pub tables: TargetTables,
@@ -5391,6 +5632,7 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
             radiation: id("DT_RADIATION"),
         }
     };
+    let (supplied_ammo, perfect_reload_ammo) = provider.elemental_ammo(&mut types);
     let mut replay = Replay {
         provider,
         score_only: input.score_only,
@@ -5412,6 +5654,10 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         armour_bypass: input.armour_bypass,
         shield_bypass: input.shield_bypass,
         extra_hits: input.extra_hits,
+        supplied_ammo,
+        perfect_reload_ammo,
+        perfect_ammo_loaded: false,
+        elemental_ammo_damage: FxIndexMap::default(),
         extra_scale: input.extra_scale,
         weapon_slot: input.weapon_slot,
         distance: input.distance,
@@ -5430,6 +5676,15 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         spool_events: Vec::new(),
         shell: input.shell,
         shot_combo: input.shot_combo,
+        beacon: input.beacon,
+        zenistar_disc: input.zenistar_disc,
+        disc_until: f64::NEG_INFINITY,
+        disc_initialized: false,
+        zenistar_deployments: Vec::new(),
+        zenistar_ticks: 0,
+        beacon_until: f64::NEG_INFINITY,
+        beacon_events: Vec::new(),
+        scoped_combo_events: Vec::new(),
         reload_after_every_shot: input.reload_after_every_shot,
         refill_growth: input.refill_growth,
         restore: input.restore,
@@ -5479,6 +5734,7 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         batch_status_absence: None,
         projectile_impacts: 0,
         proc_piles: FxIndexMap::default(),
+        detached_gas: FxIndexMap::default(),
         native_radial_groups: provider.native_radial_groups(),
         magnetic_arrivals: Vec::new(),
         dots: Vec::new(),
@@ -5805,6 +6061,11 @@ pub struct TrajectoryDetails {
     pub min_interval: Option<f64>,
     pub proc_counts: NamedDamage,
     pub dot_by_type: NamedDamage,
+    pub elemental_ammo_damage: NamedDamage,
+    pub beacon_events: Vec<(f64, &'static str, f64)>,
+    pub scoped_combo_events: Vec<(f64, f64, f64)>,
+    pub zenistar_deployments: Vec<(f64, f64, f64)>,
+    pub zenistar_ticks: u64,
     pub onos_events: Vec<(f64, bool, f64, f64, f64)>,
     pub cedo_events: Vec<(f64, String, f64)>,
     pub magnetic_breaks: Vec<(f64, &'static str, f64, f64, i64)>,
@@ -5862,7 +6123,13 @@ fn run_trajectory(input: TrajectoryInput, provider: &dyn ReplayProvider, step: O
             unmodeled_projectile_remainder: replay.projectiles.as_ref().map_or(0.0, |p| p.unmodeled_remainder),
             projectile_events: replay.projectiles.and_then(|p| p.events).unwrap_or_default(),
             spool_events: replay.spool_events,
+            elemental_ammo_damage: replay.elemental_ammo_damage.into_iter().map(|(kind, damage)|
+                (replay.types.name(kind).to_owned(), damage)).collect(),
             onos_events: replay.onos_events,
+            beacon_events: replay.beacon_events,
+            scoped_combo_events: replay.scoped_combo_events,
+            zenistar_deployments: replay.zenistar_deployments,
+            zenistar_ticks: replay.zenistar_ticks,
             cedo_events: replay.cedo_events,
             mines: (replay.detonations, pending, replay.waiting_mines, replay.mine_overflows),
             field_duration: (replay.field_duration_used, replay.field_duration_ready),

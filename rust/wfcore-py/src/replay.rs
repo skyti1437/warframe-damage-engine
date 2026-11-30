@@ -1018,6 +1018,8 @@ fn extract_input<'py>(py: Python<'py>, config: &Bound<'py, PyDict>, provider: &P
         rate_spool,
         shell,
         shot_combo,
+        beacon: None,
+        zenistar_disc: None,
         restore,
         target_faction,
         tables,
