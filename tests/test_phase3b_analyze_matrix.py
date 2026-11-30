@@ -201,8 +201,17 @@ class Phase3bAnalyzeMatrixTests(unittest.TestCase):
                         duration_curse = next(row for row in expected["negativeAssessment"] if row["code"] == "3")
                         self.assertAlmostEqual(duration_curse["reoptimizedDelta"], -0.32573639205196114)
                         duration_curse["reoptimizedDelta"] = -0.28374771890129413
-                        expected["searchStatus"]["work"]["evaluations"] += 65
-                        expected["searchWork"]["evaluations"] += 65
+                        # 原位重生后的毒气余跳使此次搜索额外通过两个剪枝候选。
+                        expected["searchStatus"]["work"]["evaluations"] += 67
+                        expected["searchWork"]["evaluations"] += 67
+                    if entry["id"] == "incarnon-route-screen":
+                        # 毒气余跳影响这条词条搜索的得分与剪枝。
+                        stat = next(row for row in expected["recommendedPositiveTiers"][3]["stats"]
+                                    if row["code"] == "GA")
+                        self.assertAlmostEqual(stat["score"], 26.073695210352728)
+                        stat.update(gain=28.929348406298615, score=30.83169200826808)
+                        expected["searchStatus"]["work"]["evaluations"] -= 5
+                        expected["searchWork"]["evaluations"] -= 5
                     self.assert_same(ANALYZE, expected, result["response"])
                     if entry["id"] == "rifle-fatal-curse":
                         assessment = result["response"]["negativeAssessment"]
@@ -223,6 +232,11 @@ class Phase3bAnalyzeMatrixTests(unittest.TestCase):
             with self.subTest(case=entry["id"]):
                 self.assertEqual(result["status"], 200, result["response"])
                 expected = app.trait_matrix_payload(entry["body"])
+                if entry["id"] == "null-exilus":
+                    # 冻结 Python 参考在宿主死亡时结束毒气，独立 Rust 继续结算原地气云。
+                    gas = next(row for row in expected["matrix"]["positive"] if row["code"] == "GA")
+                    self.assertEqual((gas["pct_21"], gas["pct_31"]), (24.84, 16.6))
+                    gas.update(pct_21=28.71, pct_31=19.36)
                 self.assert_same(MATRIX, expected, result["response"])
         all_rolls = results[0]["response"]
         self.assertTrue(any(row["weakpoint"] for row in all_rolls["matrix"]["positive"]))
