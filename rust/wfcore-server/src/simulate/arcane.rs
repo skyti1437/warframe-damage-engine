@@ -28,6 +28,7 @@ pub(super) struct Snapshot {
     pub states: Vec<Value>,
     pub notes: Vec<String>,
     pub skipped: Vec<String>,
+    pub steady_after: f64,
 }
 
 pub(super) fn archgun_scope(path: &str, base: &str) -> bool {
@@ -124,7 +125,8 @@ impl<'a> Equipped<'a> {
     }
 
     pub fn snapshot(&self, req: &Request<'_>, fields: Option<&ModdedFields>, elapsed: Option<f64>) -> SimResult<Snapshot> {
-        let mut out = Snapshot { effects: Vec::new(), states: Vec::new(), notes: Vec::new(), skipped: Vec::new() };
+        let mut out = Snapshot { effects: Vec::new(), states: Vec::new(), notes: Vec::new(), skipped: Vec::new(),
+            steady_after: 0.0 };
         for (index, card) in self.cards.iter().enumerate() {
             let arcane = card.record;
             let path = text(&arcane["path"]);
@@ -164,6 +166,7 @@ impl<'a> Equipped<'a> {
                 if duration <= 0.0 || truth(&trigger["durationScalesWithRank"]) || !(0.0..=1.0).contains(&chance) {
                     return Err("赋能缺少可计算的触发持续时间".into());
                 }
+                out.steady_after = out.steady_after.max(duration);
                 let mean = rate * chance * elapsed.map_or(duration, |time| duration.min(time.max(0.0)));
                 let p0 = (-mean).exp();
                 let (mut p, mut cumulative, mut expected) = (p0, p0, 0.0);

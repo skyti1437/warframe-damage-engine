@@ -6,6 +6,7 @@ use super::{cards::{Card, Riven, ELEMENTS}, evaluate::{Evaluation, Evaluator, Me
 use crate::data::EngineData;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
+use wfcore_lib::{co::D, mods};
 
 const HEAVY_CALIBER: &str = "/Lotus/Upgrades/Mods/Rifle/DualStat/CorruptedDamageRecoilRifle";
 const SERRATION: &str = "/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod";
@@ -314,27 +315,33 @@ fn element_baselines(eval: &Evaluator<'_>, scope: &Scope, baselines: &mut HashMa
     let prior = [row["pct_31"].as_f64(), row["pct_21"].as_f64()];
     if !prior.iter().flatten().any(|&gain| gain < -0.05)
         && (compound || prior.iter().flatten().any(|&gain| gain > 0.0)) { return Ok(()); }
-    let mut candidates = Vec::new();
-    for &(label, damage_type) in choices {
+    for &(_, damage_type) in choices {
         if !baselines.contains_key(damage_type) {
             let element_scope = Scope { element: json!({"damageType": damage_type}), ..scope.clone() };
             let search = Search::new(eval, &element_scope)?;
             let found = search.element_baseline(&Evaluator { event_scores: Some(scores), ..eval.clone() })?;
             baselines.insert(damage_type, found.filter(|trial| trial.score > 0.0));
         }
-        if let Some(trial) = &baselines[damage_type] { candidates.push((label, damage_type, trial.clone())); }
     }
+    let mut candidates: Vec<_> = choices.iter().filter_map(|&(label, damage_type)| {
+        baselines[damage_type].as_ref().map(|trial| (label, damage_type, trial))
+    }).collect();
     candidates.sort_by(|a, b| b.2.score.total_cmp(&a.2.score));
     for (label, damage_type, baseline) in candidates {
         let mut gains = Vec::new();
         let panel = damage_types(eval, &baseline.cards, None)?;
+        let damage_id = mods::intern(damage_type);
+        let amount = |damage: &[(D, f64)]| -> f64 {
+            damage.iter().find(|&&(id, _)| id == damage_id).map_or(0.0, |&(_, value)| value)
+        };
+        let baseline_amount = amount(&panel);
         for riven in rivens {
             let trial = Evaluator { riven: Some(riven), ..eval.clone() };
             let mut best: Option<f64> = None;
             for slot in 0..=baseline.cards.len() {
                 let damage = damage_types(&trial, &baseline.cards, Some(slot))?;
-                if damage.len() != panel.len() || !panel.keys().all(|kind| damage.contains_key(kind))
-                    || num(&damage[damage_type]) <= num(&panel[damage_type]) { continue; }
+                if damage.len() != panel.len() || !panel.iter().all(|&(id, _)| damage.iter().any(|&(kind, _)| kind == id))
+                    || amount(&damage) <= baseline_amount { continue; }
                 if let Some(score) = trial.score(&baseline.cards, Some(slot), eval.fixed_exilus, Metric::Events, Some(damage_type))? {
                     best = Some(best.map_or(score, |value| value.max(score)));
                 }
@@ -359,11 +366,12 @@ fn element_baselines(eval: &Evaluator<'_>, scope: &Scope, baselines: &mut HashMa
     Ok(())
 }
 
-fn damage_types(eval: &Evaluator<'_>, cards: &[usize], riven_slot: Option<usize>) -> SimResult<Map<String, Value>> {
+fn damage_types(eval: &Evaluator<'_>, cards: &[usize], riven_slot: Option<usize>) -> SimResult<Vec<(D, f64)>> {
     let (effects, skipped) = eval.terms(cards, riven_slot, eval.fixed_exilus, true);
-    let panel = eval.panel(eval.req, &effects, &skipped, None)?;
-    Ok(panel.wire["damageTypes"].as_object().into_iter().flatten().filter(|(_, value)| num(value) > 0.0)
-        .map(|(key, value)| (key.clone(), value.clone())).collect())
+    let (fields, _, _) = eval.panel_fields(eval.req, &effects, &skipped, None)?;
+    let mut damage = fields.damage_types.0;
+    damage.retain(|&(_, amount)| amount.is_finite() && amount > 0.0);
+    Ok(damage)
 }
 
 fn reserve_ammo(eval: &Evaluator<'_>) -> Option<u64> {

@@ -751,14 +751,16 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
                 trigger_stacks.insert(text(&card.record["path"]).to_owned(), json!(sample.stacks));
             }
             let mut wire = json!({"time": point.time, "pool": active_pool(point.pools).0, "overguard": point.pools[0],
-                "shield": point.pools[1], "health": point.pools[2], "stacks": stacks, "armour": point.armour,
+                "shield": point.pools[1], "health": point.pools[2], "stacks": null, "armour": point.armour,
                 "heatArmourStrip": point.heat_strip, "punctureArmourStrip": point.puncture_strip,
                 "heatSeedPerTick": point.heat_seed, "punctureCritChance": point.puncture_crit, "coldCritDamage": point.cold_crit,
                 "frozen": point.frozen, "totalArmourStrip": point.total_strip, "generation": point.generation,
                 "form": point.form, "ammo": point.ammo, "gauge": gauge, "fieldDurationReady": point.field_duration_ready,
                 "shots": point.shots, "directDps": point.direct_dps, "dotDps": point.dot_dps, "stepDamage": point.step_damage,
-                "syndicatePoints": point.affinity, "triggerStacks": trigger_stacks,
+                "syndicatePoints": point.affinity,
             });
+            wire["stacks"] = Value::Object(stacks);
+            wire["triggerStacks"] = Value::Object(trigger_stacks);
             if let Some(sample) = &point.enervate { wire["enervate"] = enervate_payload(sample); }
             points.push(wire);
         }
@@ -848,7 +850,7 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
             "model": "event-expected-v3", "windowSeconds": req.window, "killsPerMinute": score * 60.0 / req.window,
             "windowDps": total / req.window, "directWindow": output.totals[0], "dotWindow": output.totals[1],
             "dotByType": named(details.dot_by_type), "procCounts": named(details.proc_counts), "hitProbability": fields.hit_probability,
-            "totalWindowDamage": total, "killsInWindow": score, "targetTotalEhp": ehp, "points": points, "stacks": stacks,
+            "totalWindowDamage": total, "killsInWindow": score, "targetTotalEhp": ehp, "points": null, "stacks": stacks,
             "triggerSeries": series, "fieldDuration": null, "sniperCombo": null, "melee": schedule.map(|s| s.payload(&details.melee_events)), "manualDetonation": null,
             "chargeVolley": null, "delayedAttackEvents": details.delayed_attacks, "projectileEvents": projectile_events,
             "projectileLifecycle": projectile_lifecycle, "onosSequence": onos_cost.filter(|_| req.mode == 1).map(|cost| json!({
@@ -866,6 +868,7 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
             "context": {"enemyPath": enemy["path"], "enemyName": if truth(&enemy["nameZh"]) { &enemy["nameZh"] } else { &enemy["nameEn"] },
                 "level": level, "steelPath": steel, "enhancements": enhancements},
         });
+        result["points"] = Value::Array(points);
         if let Some(disc) = zenistar_disc {
             result["fieldDuration"] = details.zenistar_deployments.first().map_or(Value::Null, |e| json!(e.1 - e.0));
             result["zenistarDisc"] = json!({"deployedAttackSpeedBonus": disc.deployed_speed_bonus,

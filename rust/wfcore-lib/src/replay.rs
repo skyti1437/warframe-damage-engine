@@ -184,10 +184,16 @@ pub struct StatsLinks {
 
 pub type D = u32;
 
+const BUILTIN_DAMAGE_TYPES: [&str; 17] = [
+    "DT_FIRE", "DT_FREEZE", "DT_GAS", "DT_EXPLOSION", "DT_VIRAL", "DT_CORROSIVE", "DT_MAGNETIC",
+    "DT_PUNCTURE", "DT_ELECTRICITY", "DT_SLASH", "DT_CINEMATIC", "DT_VOID", "DT_RADIANT",
+    "DT_IMPACT", "DT_POISON", "DT_SENTIENT", "DT_RADIATION",
+];
+
 #[derive(Clone)]
 pub struct Types {
-    names: Vec<String>,
-    index: FxHashMap<String, D>,
+    custom_names: Vec<String>,
+    custom_index: FxHashMap<String, D>,
 }
 impl Default for Types {
     fn default() -> Self {
@@ -197,31 +203,47 @@ impl Default for Types {
 
 impl Types {
     pub fn new() -> Self {
-        let mut t = Types { names: Vec::new(), index: FxHashMap::default() };
-        for name in [
-            "DT_FIRE", "DT_FREEZE", "DT_GAS", "DT_EXPLOSION", "DT_VIRAL", "DT_CORROSIVE", "DT_MAGNETIC",
-            "DT_PUNCTURE", "DT_ELECTRICITY", "DT_SLASH", "DT_CINEMATIC", "DT_VOID", "DT_RADIANT",
-            "DT_IMPACT", "DT_POISON", "DT_SENTIENT", "DT_RADIATION",
-        ] {
-            t.id(name);
-        }
-        t
+        Self { custom_names: Vec::new(), custom_index: FxHashMap::default() }
     }
     pub fn id(&mut self, name: &str) -> D {
-        if let Some(&i) = self.index.get(name) {
+        if let Some(i) = self.get(name) {
             return i;
         }
-        let i = self.names.len() as D;
-        self.names.push(name.to_string());
-        self.index.insert(name.to_string(), i);
+        let i = (BUILTIN_DAMAGE_TYPES.len() + self.custom_names.len()) as D;
+        self.custom_names.push(name.to_string());
+        self.custom_index.insert(name.to_string(), i);
         i
     }
     pub fn get(&self, name: &str) -> Option<D> {
-        self.index.get(name).copied()
+        Some(match name {
+            "DT_FIRE" => FIRE,
+            "DT_FREEZE" => FREEZE,
+            "DT_GAS" => GAS,
+            "DT_EXPLOSION" => EXPLOSION,
+            "DT_VIRAL" => VIRAL,
+            "DT_CORROSIVE" => CORROSIVE,
+            "DT_MAGNETIC" => MAGNETIC,
+            "DT_PUNCTURE" => PUNCTURE,
+            "DT_ELECTRICITY" => ELECTRICITY,
+            "DT_SLASH" => SLASH,
+            "DT_CINEMATIC" => CINEMATIC,
+            "DT_VOID" => VOID,
+            "DT_RADIANT" => RADIANT,
+            "DT_IMPACT" => 13,
+            "DT_POISON" => 14,
+            "DT_SENTIENT" => TAU,
+            "DT_RADIATION" => RADIATION,
+            _ => return self.custom_index.get(name).copied(),
+        })
     }
 
     pub fn name(&self, d: D) -> &str {
-        &self.names[d as usize]
+        let index = d as usize;
+        if index < BUILTIN_DAMAGE_TYPES.len() {
+            BUILTIN_DAMAGE_TYPES[index]
+        } else {
+            &self.custom_names[index - BUILTIN_DAMAGE_TYPES.len()]
+        }
     }
 }
 const FIRE: D = 0;
@@ -2116,13 +2138,14 @@ impl Replay<'_> {
         raw * mult
     }
 
-    fn resume_time(&mut self, t: f64) -> ReplayResult<Option<f64>> {
+    fn resume_time(&mut self, t: f64, needed: bool) -> ReplayResult<Option<f64>> {
         if self.shot_in_progress && self.volley_shot_resume.is_some() { return Ok(self.volley_shot_resume); }
         let (active, _) = self.model(t)?;
         let a = &self.stats[active];
         if self.shot_in_progress && a.magazine > 0.0 && !self.infinite_ammo && self.ammo - pmax(a.ammo_cost, 0.0) <= 1e-9 {
             return Ok(Some(t + 1.0 / pmax(a.fire_rate, 1e-9) + a.reload_time));
         }
+        if !needed { return Ok(None); }
         let mut best: Option<f64> = None;
         for e in self.heap.iter() {
             if matches!(e.kind, Kind::Fire | Kind::ChargedFire | Kind::ReloadComplete(_)) {
@@ -2189,7 +2212,7 @@ impl Replay<'_> {
         }
         let per_tick=child/probability*landing;
         self.magnetic_breaks.push((t,pool_index,stacks,per_tick,self.gen));
-        if direct > 0.0 && self.settle_damage(&vec![(ELECTRICITY,direct*faction)],t,DIRECT,WeakKill::Flag(false),0.0,true,None,weapon_source,true)? {
+        if direct > 0.0 && self.settle_damage(&[(ELECTRICITY,direct*faction)],t,DIRECT,WeakKill::Flag(false),0.0,true,None,weapon_source,true)? {
             return Ok(true);
         }
         if scale <= 0.0 || self.magnetic_electric_immune { return Ok(false); }
@@ -2215,19 +2238,19 @@ impl Replay<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn take(&mut self, vector: &Vector, t: f64, source: usize, weak_kill: WeakKill, cv2: f64, extra: bool) -> ReplayResult<bool> {
+    fn take(&mut self, vector: &[(D, f64)], t: f64, source: usize, weak_kill: WeakKill, cv2: f64, extra: bool) -> ReplayResult<bool> {
         self.take_with_event(vector, t, source, weak_kill, cv2, extra, None)
     }
 
-    fn take_with_event(&mut self, vector: &Vector, t: f64, source: usize, weak_kill: WeakKill, cv2: f64, extra: bool, damage_event: Option<(f64, f64)>) -> ReplayResult<bool> {
+    fn take_with_event(&mut self, vector: &[(D, f64)], t: f64, source: usize, weak_kill: WeakKill, cv2: f64, extra: bool, damage_event: Option<(f64, f64)>) -> ReplayResult<bool> {
         self.take_with_source_credit(vector,t,source,weak_kill,cv2,extra,damage_event,true)
     }
 
-    fn take_with_source_credit(&mut self, vector: &Vector, t: f64, source: usize, weak_kill: WeakKill, cv2: f64, extra: bool, damage_event: Option<(f64,f64)>, weapon_source: bool) -> ReplayResult<bool> {
+    fn take_with_source_credit(&mut self, vector: &[(D, f64)], t: f64, source: usize, weak_kill: WeakKill, cv2: f64, extra: bool, damage_event: Option<(f64,f64)>, weapon_source: bool) -> ReplayResult<bool> {
         self.settle_damage(vector,t,source,weak_kill,cv2,extra,damage_event,weapon_source,false)
     }
 
-    fn settle_damage(&mut self, vector: &Vector, t: f64, source: usize, weak_kill: WeakKill, cv2: f64, extra: bool, damage_event: Option<(f64,f64)>, weapon_source: bool, magnetic_packet: bool) -> ReplayResult<bool> {
+    fn settle_damage(&mut self, vector: &[(D, f64)], t: f64, source: usize, weak_kill: WeakKill, cv2: f64, extra: bool, damage_event: Option<(f64,f64)>, weapon_source: bool, magnetic_packet: bool) -> ReplayResult<bool> {
         let _timer = crate::counters::Timer::start(crate::counters::TAKE);
         let clamped;
         let vector = if vector.iter().any(|entry| entry.1 < 0.0) {
@@ -2360,8 +2383,9 @@ impl Replay<'_> {
         if self.ehp > 0.0 && self.pools[0] <= 1e-7 && self.pools[2] <= 1e-7 {
             if overguard_broke { self.signal("on-overguard-broken", t, 1.0); }
             if shield_broke { self.signal("on-shield-broken", t, 1.0); }
-            let resume = self.resume_time(t)?;
-            let weak = if self.track_weak_kills && !magnetic_packet {
+            let attribute_weak_kill = self.track_weak_kills && !magnetic_packet;
+            let resume = self.resume_time(t, attribute_weak_kill)?;
+            let weak = if attribute_weak_kill {
                 self.attribution.crossing(t, remaining, resume)
                     .map_err(|_| invalid_index("list index out of range"))?.0
             } else { 0.0 };
@@ -2389,7 +2413,7 @@ impl Replay<'_> {
             for i in 0..self.extra_hits.len() {
                 let (d, share) = self.extra_hits[i];
                 if trigger > 0.0 {
-                    let v = vec![(d, trigger * share * self.extra_scale)];
+                    let v = [(d, trigger * share * self.extra_scale)];
                     if self.take(&v, t, source, weak_kill, cv2, true)? {
                         return Ok(true);
                     }
@@ -2399,7 +2423,7 @@ impl Replay<'_> {
         Ok(false)
     }
 
-    fn copied_ammo_hit(&mut self, part: usize, kind: D, share: f64, hit: &Vector, t: f64, weak: WeakKill, cv2: f64)
+    fn copied_ammo_hit(&mut self, part: usize, kind: D, share: f64, hit: &[(D, f64)], t: f64, weak: WeakKill, cv2: f64)
         -> ReplayResult<bool> {
         let view = &self.stats[part];
         if view.radial_only || view.multishot <= 0.0 { return Ok(false); }
@@ -2407,7 +2431,7 @@ impl Replay<'_> {
         if seed <= 0.0 { return Ok(false); }
         let extra = seed * view.core.faction_mod(&self.tables);
         let before = self.totals[DIRECT];
-        let killed = self.take(&vec![(kind, extra)], t, DIRECT, weak, cv2, true)?;
+        let killed = self.take(&[(kind, extra)], t, DIRECT, weak, cv2, true)?;
         *self.elemental_ammo_damage.entry(kind).or_insert(0.0) += self.totals[DIRECT] - before;
         if killed { return Ok(true); }
 
@@ -2770,7 +2794,7 @@ impl Replay<'_> {
         let before = self.totals[ARCANE];
         let previous_source = self.proc_source;
         self.proc_source = Some(st);
-        let died = self.take(&vec![(d, n * damage * faction)], t, ARCANE, WeakKill::Flag(false), 0.0, false)?;
+        let died = self.take(&[(d, n * damage * faction)], t, ARCANE, WeakKill::Flag(false), 0.0, false)?;
         self.proc_source = previous_source;
         // 按参考实现从左到右计算 `get(d, 0.0) + totals['arcane'] - before`。
         let prev = *self.empowered_by_type.get(&d).unwrap_or(&0.0);
@@ -3942,6 +3966,7 @@ impl Replay<'_> {
         let mut pellet_spool_shots = 0.0;
         let mut rate_spool_due = 0.0;
         let mut events: u64 = 0;
+        let mut shot_vector = Vector::new();
         while let Some(event) = self.heap.pop() {
             events += 1;
             if events > REPLAY_EVENT_LIMIT {
@@ -3971,9 +3996,9 @@ impl Replay<'_> {
                 Kind::Sample => self.sample(t),
                 Kind::BeaconImpact(part) => {
                     let key = self.packet(part, 0.0)?;
-                    let vector = self.packets[&key].vector.clone();
+                    let packet = Rc::clone(&self.packets[&key]);
                     self.proc_source = Some(part);
-                    if !self.take(&vector, t, DIRECT, WeakKill::Flag(false), 0.0, false)? {
+                    if !self.take(&packet.vector, t, DIRECT, WeakKill::Flag(false), 0.0, false)? {
                         let duration = self.beacon.unwrap().duration;
                         self.beacon_until = t + duration;
                         if self.timeline.is_some() {
@@ -4046,14 +4071,14 @@ impl Replay<'_> {
                                     self.damage_origin=Some(if i==0 {BASE} else {INCARNON});
                                     let variance=1.0/pmax(self.heat_sources[i].count(),1e-9);
                                     self.proc_source = self.heat_mode_sources[i];
-                                    self.take(&vec![(FIRE,amount)],t,DOT,WeakKill::Flag(false),variance,false)?;
+                                    self.take(&[(FIRE,amount)],t,DOT,WeakKill::Flag(false),variance,false)?;
                                     self.damage_origin=None;
                                 }
                                 if self.gen!=generation {break;}
                             }
                         } else {
                             self.proc_source = self.heat_proc_source;
-                            self.take(&vec![(FIRE, value)], t, DOT, WeakKill::Flag(false), cv2, false)?;
+                            self.take(&[(FIRE, value)], t, DOT, WeakKill::Flag(false), cv2, false)?;
                         }
                         if self.gen == generation {
                             self.push(t + 1.0, Kind::Heat(token), Some(self.gen));
@@ -4084,7 +4109,7 @@ impl Replay<'_> {
                     if value != 0.0 {
                         self.damage_origin=origin;
                         self.proc_source = affected.last().map(|&i| self.blasts[i].proc_source);
-                        self.take(&vec![(EXPLOSION, value)], t, NONDOT, WeakKill::Flag(false), 1.0 / procs, false)?;
+                        self.take(&[(EXPLOSION, value)], t, NONDOT, WeakKill::Flag(false), 1.0 / procs, false)?;
                         self.damage_origin=None;
                         // 只有自然到期触发次要侵损命中，十层引爆跳过。
                         if let Kind::Blast(i) = event.kind {
@@ -4107,7 +4132,7 @@ impl Replay<'_> {
                         if tick.damage <= 0.0 { continue; }
                         self.damage_origin = tick.origin;
                         self.proc_source = tick.source;
-                        let killed = self.take(&vec![(GAS, tick.damage)], t, DOT,
+                        let killed = self.take(&[(GAS, tick.damage)], t, DOT,
                             WeakKill::Value(tick.weak_damage / tick.damage), 1.0 / pmax(tick.count, 1e-9), false)?;
                         self.damage_origin = None;
                         self.proc_source = None;
@@ -4127,7 +4152,7 @@ impl Replay<'_> {
                         if tick.damage <= 0.0 { continue; }
                         self.damage_origin = tick.origin;
                         self.proc_source = tick.source;
-                        self.take(&vec![(d, tick.damage)], t, DOT, WeakKill::Value(tick.weak_damage / tick.damage),
+                        self.take(&[(d, tick.damage)], t, DOT, WeakKill::Value(tick.weak_damage / tick.damage),
                             1.0 / pmax(tick.count, 1e-9), false)?;
                         self.damage_origin = None;
                         self.proc_source = None;
@@ -4144,7 +4169,7 @@ impl Replay<'_> {
                         let dtype = if d == SLASH { CINEMATIC } else { d };
                         self.damage_origin=Some(self.dot_modes[i]);
                         self.proc_source = Some(self.dot_sources[i]);
-                        self.take(&vec![(dtype, count * alive * per)], t, DOT, WeakKill::Flag(false), 1.0 / count, false)?;
+                        self.take(&[(dtype, count * alive * per)], t, DOT, WeakKill::Flag(false), 1.0 / count, false)?;
                         self.damage_origin=None;
                     }
                 }
@@ -4152,7 +4177,7 @@ impl Replay<'_> {
                     if t <= end + 1e-9 {
                         let dtype = if d == SLASH { CINEMATIC } else { d };
                         self.damage_origin=Some(origin);
-                        self.take(&vec![(dtype, value)], t, DOT, WeakKill::Flag(false), 0.0, false)?;
+                        self.take(&[(dtype, value)], t, DOT, WeakKill::Flag(false), 0.0, false)?;
                         self.damage_origin=None;
                     }
                 }
@@ -4174,7 +4199,7 @@ impl Replay<'_> {
                     self.affinity = 0.0;
                     self.syndicate_ready = t + 30.0;
                     let before = self.totals[SYNDICATE];
-                    let died = self.take(&vec![(d, 1000.0)], t, SYNDICATE, WeakKill::Flag(false), 0.0, false)?;
+                    let died = self.take(&[(d, 1000.0)], t, SYNDICATE, WeakKill::Flag(false), 0.0, false)?;
                     self.syndicate_events.push((t, self.totals[SYNDICATE] - before));
                     if !died && id != "justice" && !(self.blocks_radiation && d == RADIATION) {
                         let name = self.types.name(d).to_string();
@@ -5112,11 +5137,12 @@ impl Replay<'_> {
                             } else {
                                 floor.map_or(1.0, |floor| self.beam_tick(t, 1.0 / speed, floor))
                             };
-                            let vector: Vector = self.packets[&key].vector.iter()
-                                .map(|(k, v)| (*k, v * self.damage_rate_multiplier * ramp * sniper_factor)).collect();
+                            shot_vector.clear();
+                            shot_vector.extend(self.packets[&key].vector.iter()
+                                .map(|(k, v)| (*k, v * self.damage_rate_multiplier * ramp * sniper_factor)));
                             let cv2 = self.spread(active, aim);
                             self.proc_source = Some(active);
-                            let died = self.take(&vector, t, DIRECT, WeakKill::Flag(!radial_only), cv2, false)?;
+                            let died = self.take(&shot_vector, t, DIRECT, WeakKill::Flag(!radial_only), cv2, false)?;
                             self.noncrit_no_proc_hit(active, aim, t);
                             (died, Some(key))
                         };

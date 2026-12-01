@@ -4,6 +4,30 @@ use std::sync::Arc;
 use crate::{heat, mods, proc, pymath, replay, spatial, sustained, tables};
 
 #[test]
+fn replay_damage_type_ids_and_custom_names_survive_cloning() {
+    let builtin = [
+        "DT_FIRE", "DT_FREEZE", "DT_GAS", "DT_EXPLOSION", "DT_VIRAL", "DT_CORROSIVE", "DT_MAGNETIC",
+        "DT_PUNCTURE", "DT_ELECTRICITY", "DT_SLASH", "DT_CINEMATIC", "DT_VOID", "DT_RADIANT",
+        "DT_IMPACT", "DT_POISON", "DT_SENTIENT", "DT_RADIATION",
+    ];
+    let mut types = replay::Types::new();
+    for (id, name) in builtin.into_iter().enumerate() {
+        let id = id as replay::D;
+        assert_eq!(types.get(name), Some(id));
+        assert_eq!(types.id(name), id);
+        assert_eq!(types.name(id), name);
+    }
+    assert_eq!(types.id("DT_CUSTOM"), 17);
+    let mut snapshot = types.clone();
+    assert_eq!(snapshot.id("DT_CUSTOM"), 17);
+    assert_eq!(snapshot.name(17), "DT_CUSTOM");
+    assert_eq!(snapshot.id("DT_SNAPSHOT"), 18);
+    assert_eq!(types.get("DT_SNAPSHOT"), None);
+    assert_eq!(types.id("DT_OTHER"), 18);
+    assert_eq!(snapshot.get("DT_OTHER"), None);
+}
+
+#[test]
 fn compensated_sum_and_signed_zero() {
     assert_eq!(pymath::psum([1e16, 1.0, -1e16]).to_bits(), 1.0_f64.to_bits());
     assert_eq!(pymath::psum([-0.0]).to_bits(), 0.0_f64.to_bits());

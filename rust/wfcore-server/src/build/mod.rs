@@ -18,7 +18,7 @@ use super::{arcane, damage, events, identity, loadout, melee, num, rows, text, t
     EngineData, Map, Request, SimCatalog, SimResult, Target, Value, BENCHMARK_TARGET, json};
 use evaluate::Evaluator;
 use search::Search;
-use std::collections::HashMap;
+use std::borrow::Cow;
 use weapon::Evolution;
 
 pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>) -> SimResult<Value> {
@@ -40,7 +40,10 @@ fn solve(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, m
     if raw_weapon["exalted"].is_object() {
         return Err("exalted weapon builds require a linked Warframe configuration calculator".into());
     }
-    let base = data.weapon(text(&raw_weapon["path"])).ok_or("weapon has no exported combat record")?;
+    let base = match analysis {
+        Some(input) => Cow::Borrowed(input.weapon),
+        None => Cow::Owned(data.weapon(text(&raw_weapon["path"])).ok_or("weapon has no exported combat record")?),
+    };
     let parts = body.remove("kitgunParts").unwrap_or(Value::Null);
     let assembled = modular::assemble(data, &base, &parts)?;
     if analysis.is_none() && assembled.is_none() && raw_weapon["buildAvailable"] != true {
@@ -56,18 +59,18 @@ fn solve(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, m
     if body.get("damageModel").is_some_and(|v| text(v).eq_ignore_ascii_case("panel")) {
         body.insert("damageModel".into(), json!("target"));
     }
-    let mut resolved = assembled.unwrap_or(base);
+    let mut resolved = assembled.map_or(base, Cow::Owned);
     if analysis.is_some() && resolved["heavyAttack"]["kind"] == "projectileRecall" {
         let components: Vec<_> = rows(&resolved["heavyAttack"]["components"]).iter()
             .filter(|part| matches!(text(&part["kind"]), "projectileDirect" | "heavyRecall"))
             .cloned().collect();
         if ["projectileDirect", "heavyRecall"].iter().all(|kind| components.iter().any(|part| part["kind"] == *kind)) {
-            resolved["heavyAttack"]["components"] = json!(components);
+            resolved.to_mut()["heavyAttack"]["components"] = Value::Array(components);
         }
     }
     let innate = modular::innate(&body, &resolved)?;
     body.remove("innateElement");
-    if !innate.is_null() { resolved["innateElements"] = json!([innate]); }
+    if !innate.is_null() { resolved.to_mut()["innateElements"] = json!([innate]); }
     let mut external = body.remove("externalBuffs").unwrap_or(Value::Null);
     if resolved["path"] == super::request::RECONIFEX {
         if let Some(selected) = external.as_array_mut().filter(|rows| rows.len() <= 40) {
@@ -103,7 +106,7 @@ fn solve(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, m
         if value > 0.0 { req.enhancements[key] = json!(value); }
     }
     if analysis.is_none() && !truth(&req.target["health"]) {
-        req.target = data.enemy(BENCHMARK_TARGET).ok_or("missing benchmark enemy")?;
+        req.target = data.enemy(BENCHMARK_TARGET).ok_or("missing benchmark enemy")?.into();
         req.level = 170;
         req.steel = true;
         req.enhancements = json!({"eximus": false, "noOverguard": true});
@@ -133,11 +136,6 @@ fn solve(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, m
     let riven = cards::Riven::parse(data, body.get("riven").unwrap_or(&Value::Null))?;
     let (cards, rejected) = cards::candidates(data, catalog, &req, weapon_type,
         schedule.as_ref().map(|s| s.route.as_str()), fixed_exilus.as_ref(), analysis.is_some());
-    let shells: HashMap<_, _> = data.mods.values().filter_map(|raw| {
-        let key = loadout::set_key(&raw["modSet"]);
-        (!key.is_empty() && !raw["setPieces"].is_null() && (raw["selectable"] == false
-            || (!truth(&raw["selectable"]) && !truth(&raw["compatibility"])))).then_some((key, raw))
-    }).collect();
     let auto_incarnon = analysis.is_none() && body.get("autoIncarnon").is_some_and(|v| v == true);
     let evolution = Evolution::resolve_initial(data, &req, auto_incarnon)?;
     let auto_route = auto_incarnon && truth(&evolution.choices);
@@ -155,7 +153,7 @@ fn solve(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, m
         replay_defenses: &replay_defenses, proxy_defenses: &proxy_defenses, stance: &stance, schedule: schedule.as_ref(),
         cards: &cards, riven: riven.as_ref(), fixed_exilus: fixed_exilus.as_ref(), arcanes: &arcanes,
         arcane_panel: &arcane_panel, evolution: &evolution, external: &buffs.effects,
-        capacity_limit: capacity_limit - fixed["drain"].as_i64().unwrap_or(0), shells: &shells, replay_options: Default::default(), event_scores: None };
+        capacity_limit: capacity_limit - fixed["drain"].as_i64().unwrap_or(0), shells: &catalog.set_shells, replay_options: Default::default(), event_scores: None };
     let search = Search::new(&evaluator, &scope)?;
     if let Some(input) = analysis {
         return analyze::calculate(&evaluator, &search, input, catalog, raw_weapon, fixed, rejected);

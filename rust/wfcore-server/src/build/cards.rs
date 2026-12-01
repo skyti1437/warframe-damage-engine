@@ -10,17 +10,32 @@ pub(super) struct Card<'a> {
     pub family: String,
     pub rank: u64,
     pub drain: i64,
+    cost: i64,
     pub effects: Vec<Effect>,
     pub skipped: Vec<String>,
     pub elemental: u8,
+    pub element_order: [u8; 4],
     pub reserved: bool,
     pub set: String,
 }
 
 pub(super) fn elemental(effects: &[Effect]) -> u8 {
-    effects.iter().filter(|e| e.value > 0.0).filter_map(|e| {
+    element_order(effects).0
+}
+
+pub(super) fn element_order(effects: &[Effect]) -> (u8, [u8; 4]) {
+    let mut mask = 0u8;
+    let mut order = [0; 4];
+    for index in effects.iter().filter(|e| e.value > 0.0).filter_map(|e| {
         ELEMENTS.iter().position(|key| e.dtype.as_deref() == Some(key))
-    }).fold(0, |mask, index| mask | (1 << index))
+    }) {
+        let bit = 1 << index;
+        if mask & bit == 0 {
+            order[mask.count_ones() as usize] = bit;
+            mask |= bit;
+        }
+    }
+    (mask, order)
 }
 
 pub(super) fn matching_drain(drain: i64, polarity: &Value) -> i64 {
@@ -46,11 +61,13 @@ impl<'a> Card<'a> {
         let mut skipped = Vec::new();
         let effects = loadout::expand(raw, rank, req, &stacks, &mut skipped);
         let family = loadout::mod_family(data, raw);
-        Self { raw, path, family, rank, drain: (raw["baseDrain"].as_i64().unwrap_or(0) + rank as i64).max(0),
-            elemental: elemental(&effects), effects, skipped, reserved: false, set: loadout::set_key(&raw["modSet"]) }
+        let drain = (raw["baseDrain"].as_i64().unwrap_or(0) + rank as i64).max(0);
+        let (elemental, element_order) = element_order(&effects);
+        Self { raw, path, family, rank, drain, cost: matching_drain(drain, &raw["polarity"]),
+            elemental, element_order, effects, skipped, reserved: false, set: loadout::set_key(&raw["modSet"]) }
     }
 
-    pub fn cost(&self) -> i64 { matching_drain(self.drain, &self.raw["polarity"]) }
+    pub fn cost(&self) -> i64 { self.cost }
 }
 
 pub(super) fn candidates<'a>(data: &'a EngineData, catalog: &SimCatalog, req: &Request<'_>,

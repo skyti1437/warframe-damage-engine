@@ -74,13 +74,13 @@ pub(super) fn payload(eval: &Evaluator<'_>, search: &Search<'_>, best: &Evaluati
     let heavy_metrics = metrics(&heavy.wire, &heavy.heavy);
     let mut build = if analysis { projectiles::metrics(&normal.wire, &normal.heavy, &projectile_preview) }
         else { metrics(&panel.wire, &panel.heavy) };
-    build.as_object_mut().unwrap().extend(json!({
+    build = super::super::merge(build, json!({
         "mods":mods, "includesRiven":eval.riven.is_some(), "victimStatusCount":panel.count,
         "heavyDamage":heavy_metrics["heavyDamage"], "heavyAttackDps":heavy_metrics["heavyDamage"],
         "heavyComponents":rows(&heavy.heavy["heavy_components"]), "heavySupport":support,
         "unsupported":build_notes, "damageTypes":panel.wire["damageTypes"], "archetype":"hybrid",
         "objectiveDps":best.score, "objectiveScore":best.score, "stance":eval.stance, "exilus":exilus, "forma":forma,
-    }).as_object().unwrap().clone());
+    }));
     if let Some(riven) = eval.riven {
         build["riven"] = riven.raw.clone();
         build["riven"]["slot"] = json!(best.riven_slot);

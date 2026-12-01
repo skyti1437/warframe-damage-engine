@@ -112,10 +112,20 @@ pub(super) fn rows(data: &EngineData) -> ModCatalog {
     let canonical_paths: HashSet<_> = canonical.values().copied().collect();
     let utility = utility_rows(data, &all, &canonical_paths);
     let utility_paths: HashSet<_> = utility.iter().map(|row| text(&row["path"])).collect();
-    let mut mods: Vec<_> = canonical_paths.iter().filter(|path| !utility_paths.contains(**path))
-        .map(|path| all[*path].clone()).collect();
-    let mut variants: Vec<_> = all.iter().filter(|(path, _)| !canonical_paths.contains(**path))
-        .map(|(_, row)| row.clone()).collect();
+    let aliases: Map<_, _> = paths.into_iter().flat_map(|(identity, paths)| {
+        let path = canonical[&identity];
+        paths.into_iter().map(move |alias| (alias.to_owned(), json!(path)))
+    }).collect();
+    let replacements = legacy_replacements(data, &all, &utility, &aliases);
+    let mut mods = Vec::new();
+    let mut variants = Vec::new();
+    for (path, row) in all {
+        if !canonical_paths.contains(path) {
+            variants.push(row);
+        } else if !utility_paths.contains(path) {
+            mods.push(row);
+        }
+    }
     // 派系标记属于普通选择器和分阶变体，扩展槽已在上方合并。
     for row in mods.iter_mut().chain(&mut variants) {
         if array(&row["effects"]).iter().any(|effect| {
@@ -126,11 +136,6 @@ pub(super) fn rows(data: &EngineData) -> ModCatalog {
     }
     sort_named(&mut mods);
     sort_named(&mut variants);
-    let aliases: Map<_, _> = paths.into_iter().flat_map(|(identity, paths)| {
-        let path = canonical[&identity];
-        paths.into_iter().map(move |alias| (alias.to_owned(), json!(path)))
-    }).collect();
-    let replacements = legacy_replacements(data, &all, &utility, &aliases);
     ModCatalog { mods, utility, aliases, variants, replacements }
 }
 

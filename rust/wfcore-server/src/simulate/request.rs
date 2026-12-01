@@ -1,6 +1,6 @@
 use super::{num, rows, text, SimResult};
 use crate::data::{retain_fields, EngineData, Records};
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 use serde_json::{json, Map, Value};
 
 pub(crate) struct SimCatalog {
@@ -13,10 +13,11 @@ pub(crate) struct SimCatalog {
     pub stances: Vec<Value>,
     pub enemies: Records,
     pub build_options: Value,
+    pub set_shells: HashMap<String, usize>,
 }
 
 impl SimCatalog {
-    pub fn from_catalog(mut catalog: Value) -> Self {
+    pub fn from_catalog(mut catalog: Value, data: &EngineData) -> Self {
         let mut take = |key: &str| catalog[key].take();
         let utility = Self::index(take("utilityMods"), &[]);
         let mods = Self::index(take("manualMods"), &[]);
@@ -37,6 +38,13 @@ impl SimCatalog {
                 "buildAvailable", "buildIssue", "analysisAvailable", "analysisIssue", "exalted", "disposition", "fireModes", "innateElementCandidates"]),
             enemies: Self::index(take("enemies"), &["path", "nameInternal", "nameEn", "nameZh", "complete", "unsupported", "defenseSources", "hasHeadProxy"]),
             mods, variants, aliases, utility,
+            set_shells: data.mods.values().enumerate().filter_map(|(index, raw)| {
+                let shell = !raw["setPieces"].is_null() && (raw["selectable"] == false
+                    || (!super::truth(&raw["selectable"]) && !super::truth(&raw["compatibility"])));
+                if !shell { return None; }
+                let set = super::loadout::set_key(&raw["modSet"]);
+                (!set.is_empty()).then_some((set, index))
+            }).collect(),
             build_options: take("buildOptions"),
             arcanes: Self::index(take("arcanes"), &["path", "nameEn", "nameZh", "nameInternal", "slotKind", "maxRank", "trigger", "scoreExcluded"]),
             stances: match take("stances") { Value::Array(rows) => rows, _ => Vec::new() },
@@ -85,7 +93,7 @@ pub(super) struct Request<'a> {
     pub weapon: &'a Value,
     pub mode: usize,
     pub exported_mode_panel: bool,
-    pub target: Value,
+    pub target: Rc<Value>,
     pub damage_model: String,
     pub enhancements: Value,
     pub enhancement_notes: Vec<String>,
@@ -351,7 +359,7 @@ impl<'a> Request<'a> {
         if supplied("kitgunParts") || (!reconifex && supplied("externalBuffs")) || !get("innateElement").is_null() {
             return Err("当前模拟范围未支持此配装".into());
         }
-        Ok(Self { body, melee, stance_polarity, weapon, mode, exported_mode_panel: false, target, damage_model, enhancements, enhancement_notes, level, steel,
+        Ok(Self { body, melee, stance_polarity, weapon, mode, exported_mode_panel: false, target: Rc::new(target), damage_model, enhancements, enhancement_notes, level, steel,
             strip: strip_ratio(body, "armourStrip", "armorStrip")?,
             elemental_strip: strip_ratio(body, "elementalArmourStrip", "elementalArmorStrip")?,
             aim, window, forced, scenario, slot_count,

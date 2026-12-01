@@ -61,7 +61,7 @@ pub(super) fn panel(fields: &ModdedFields, core: &Core, types: &Types) -> Value 
     let burst_rate = if interval > 0.0 { 1.0 / interval } else { core.fire_rate };
     let burst = damage * core.multishot * burst_rate * core.falloff_multiplier;
     let sustained = raw_sustained_dps(fields, core);
-    out.extend(json!({
+    let derived = json!({
         "ignore_headshot_bonus": core.ignore_headshot_bonus, "radial_victim_crit": false,
         "delayed_radial_hit_event": false, "heavy_damage": null, "heavy_components": [],
         "spread_min_deg": null, "spread_max_deg": null, "innate_element_candidates": [],
@@ -77,8 +77,8 @@ pub(super) fn panel(fields: &ModdedFields, core: &Core, types: &Types) -> Value 
         "firstShotHit": average * (1.0 + fields.first_shot_damage_bonus),
         "statusConditionDamageMultiplier": fields.status_condition_damage_multiplier,
         "coAssumedCount": fields.co_assumed_count, "stanceMultiplier": 1.0,
-    }).as_object().unwrap().clone());
-    Value::Object(out)
+    });
+    super::merge(Value::Object(out), derived)
 }
 
 pub(super) fn raw_sustained_dps(fields: &ModdedFields, core: &Core) -> f64 {
@@ -228,7 +228,7 @@ struct Dot {
 }
 
 fn status(core: &Core, types: &Types, target: &Target<'_>, defenses: &Defenses,
-          loc: HitLocation, forced: &Vector) -> Status {
+          loc: HitLocation, forced: &Vector, details: bool) -> Status {
     let loc = hit(core, loc);
     let table = target.tables(types, Some(defenses), forced.clone());
     let mut status = tables::status_details(core, usize::from(loc.data.head), &table);
@@ -236,9 +236,8 @@ fn status(core: &Core, types: &Types, target: &Target<'_>, defenses: &Defenses,
         status.procs.retain(|(d, _)| types.name(*d) != "DT_RADIATION");
     }
     let procs = status.procs;
-    let expected_procs = types_json(types, &procs);
     let mut rows = Map::new();
-    let mut dots = Vec::new();
+    let mut dots = Vec::with_capacity(status.rows.len());
     let mut dot_total = 0.0;
     for ((d, row), seed) in status.rows.into_iter().zip(status.seeds) {
         let dtype = types.name(d);
@@ -259,6 +258,8 @@ fn status(core: &Core, types: &Types, target: &Target<'_>, defenses: &Defenses,
             if count == probability { per_second * probability * row.duration }
             else { ((row.seed * count + row.accumulator * probability) * radial_scale * landing_multiplier) * row.duration }
         } else { per_proc * count };
+        dots.push(Dot { dtype: d, expected, count, duration: row.duration, seed: row.seed, landing: row.landing, coefficient: row.coefficient });
+        if !details { continue; }
         dot_total += expected;
         let mut details = json!({"expectedProcs": count, "coefficient": row.coefficient, "durationSeconds": row.duration,
             "elementalMultiplier": elemental, "critMultiplier": seed.crit, "critConditionedShare": seed.crit_share,
@@ -272,8 +273,10 @@ fn status(core: &Core, types: &Types, target: &Target<'_>, defenses: &Defenses,
             details["radialLanding"] = json!(row.landing);
         }
         rows.insert(dtype.to_owned(), details);
-        dots.push(Dot { dtype: d, expected, count, duration: row.duration, seed: row.seed, landing: row.landing, coefficient: row.coefficient });
     }
+    let blast = status.non.first().map_or(0.0, |&(_, per_proc)| per_proc * get(&procs, EXPLOSION));
+    if !details { return Status { response: Value::Null, procs, dots, blast }; }
+    let expected_procs = types_json(types, &procs);
     let diagnostics = unsupported(defenses, loc);
     let dot = merge(json!({"perType": rows, "total": dot_total, "expectedProcs": expected_procs,
         "durationSeconds": 6.0 * core.proc_duration_multiplier.max(0.0),
@@ -282,12 +285,10 @@ fn status(core: &Core, types: &Types, target: &Target<'_>, defenses: &Defenses,
         "elementalArmourStrip": defenses.elemental_strip, "overguard": defenses.full[0], "unsupported": diagnostics,
     }), loc.metadata());
     let mut non = json!({});
-    let mut blast = 0.0;
     let mut aoe = 0.0;
     if let Some(&(_, per_proc)) = status.non.first() {
         let (_, hcm) = hit_factors(core, loc);
         let count = get(&procs, EXPLOSION);
-        blast = per_proc * count;
         aoe = blast * (3.0 / 0.3);
         non["DT_EXPLOSION"] = json!({
             "expectedProcs": count, "coefficient": 0.3, "delaySeconds": 1.5,
@@ -308,8 +309,15 @@ fn status(core: &Core, types: &Types, target: &Target<'_>, defenses: &Defenses,
 
 pub(super) fn status_and_steady(fields: &ModdedFields, core: &Core, types: &Types, target: &Target<'_>,
                                defenses: &Defenses, loc: HitLocation, forced: &Vector, status_rate_multiplier: f64, damage_rate_multiplier: f64) -> (Value, Value) {
+    let mut report = (Value::Null, Value::Null);
+    steady_dps(fields, core, types, target, defenses, loc, forced, status_rate_multiplier, damage_rate_multiplier, Some(&mut report));
+    report
+}
+
+pub(super) fn steady_dps(fields: &ModdedFields, core: &Core, types: &Types, target: &Target<'_>,
+    defenses: &Defenses, loc: HitLocation, forced: &Vector, status_rate_multiplier: f64, damage_rate_multiplier: f64,
+    report: Option<&mut (Value, Value)>) -> f64 {
     let loc = hit(core, loc);
-    let original = status(core, types, target, defenses, loc, forced);
     let rate = super::weapon::attack_rate(fields);
     let snapshot = sustained_snapshot(&target.sustained(defenses, loc), SustainedInput {
         types, core, attacks_per_second: rate, status_rate_multiplier, damage_rate_multiplier,
@@ -320,7 +328,7 @@ pub(super) fn status_and_steady(fields: &ModdedFields, core: &Core, types: &Type
         armour_base: defenses.armour_base, armour_strip: defenses.armour_strip, elemental_strip: snapshot.elemental_strip,
         magnetic: defenses.magnetic, shielded: defenses.shielded, unsupported: defenses.unsupported.clone(),
     };
-    let adjusted = status(&snapshot.adjusted, types, target, &scaled, loc, forced);
+    let adjusted = status(&snapshot.adjusted, types, target, &scaled, loc, forced, report.is_some());
     let pool_multiplier = |dtype| {
         if defenses.full[0] > 0.0 || (defenses.full[1] > 0.0 &&
             !target.shield_bypass.iter().any(|name| name == types.name(dtype))) {
@@ -336,10 +344,15 @@ pub(super) fn status_and_steady(fields: &ModdedFields, core: &Core, types: &Type
             (row.seed * active + if active > 0.0 { row.coefficient } else { 0.0 }) * row.landing * (damage_rate_multiplier / status_rate_multiplier)
         } else { row.expected * snapshot.damage_rate };
         let value = value * pool_multiplier(if row.dtype == SLASH { CINEMATIC } else { row.dtype });
-        dot_by_type.insert(types.name(row.dtype).to_owned(), json!(value));
+        if report.is_some() { dot_by_type.insert(types.name(row.dtype).to_owned(), json!(value)); }
         dot_dps += value;
     }
     let blast_dps = adjusted.blast * snapshot.damage_rate * pool_multiplier(EXPLOSION);
+    let total_dps = snapshot.direct_dps + dot_dps + blast_dps;
+    let Some(report) = report else {
+        return if total_dps.is_finite() { total_dps } else { 0.0 };
+    };
+    let original = status(core, types, target, defenses, loc, forced, true);
     let non_dot = if get(&adjusted.procs, EXPLOSION) > 0.0 { json!({"DT_EXPLOSION": blast_dps}) } else { json!({}) };
     let direct_bonus = (snapshot.direct_dps - snapshot.baseline_direct_dps).max(0.0);
     let non_dot_dps = blast_dps + direct_bonus;
@@ -362,11 +375,12 @@ pub(super) fn status_and_steady(fields: &ModdedFields, core: &Core, types: &Type
         "directDps": snapshot.direct_dps, "baselineDirectDps": snapshot.baseline_direct_dps, "statusDirectBonusDps": direct_bonus,
         "dotDps": dot_dps, "dotByType": dot_by_type, "nonDotDps": non_dot_dps,
         "procNonDotDps": if get(&adjusted.procs, EXPLOSION) > 0.0 { json!(blast_dps) } else { json!(0) },
-        "nonDotByType": non_dot, "statusDps": dot_dps + non_dot_dps, "totalDps": snapshot.direct_dps + dot_dps + blast_dps,
+        "nonDotByType": non_dot, "statusDps": dot_dps + non_dot_dps, "totalDps": total_dps,
         "magneticBreakPotential": if pool == "health" { 0.0 } else { amount * 0.03 * snapshot.combined_magnetic },
         "perAttack": adjusted.response, "unsupported": unsupported(defenses, loc),
     });
-    (original.response, steady)
+    *report = (original.response, steady);
+    total_dps
 }
 
 type MapFromStacks = std::collections::BTreeMap<&'static str, f64>;

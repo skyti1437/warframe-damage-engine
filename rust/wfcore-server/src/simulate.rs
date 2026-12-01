@@ -85,14 +85,14 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
     }
     let benchmark_target;
     let (replay_target, replay_level, replay_steel, replay_enhancements) = if truth(&req.target["health"]) {
-        (&req.target, req.level, req.steel, req.enhancements.clone())
+        (req.target.as_ref(), req.level, req.steel, req.enhancements.clone())
     } else {
         benchmark_target = data.enemy(BENCHMARK_TARGET).ok_or("缺少回放基准目标")?;
         (&benchmark_target, 170, true,
             json!({"eximus": false, "noOverguard": true}))
     };
     let replay_target = Target::new(replay_target, data);
-    let replay_effects = events::Effects::prepare(&weapon, &loadout.cards, &arcanes, effects.clone(), &evolution,
+    let replay_effects = events::Effects::prepare(&weapon, &loadout.cards, &arcanes, effects, &evolution,
         schedule.as_ref().map(|s| s.route.as_str()), &data.mechanics["infinite-conditions"]["sources"]);
     let timeline = timeline::calculate(&weapon, &evolution, &fields, &req, &replay_target,
         replay_level, replay_steel, &replay_enhancements, &replay_effects, schedule.as_ref(), &arcanes, stance_status, stance_damage)?;
@@ -126,7 +126,7 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
     if req.melee { special_slots["stance"] = req.stance_polarity.clone(); }
     if req.damage_model == "panel" { skipped.push("panel-model-target-defenses-not-applied".into()); }
     let wiki = &data.enemy_overrides["wikiEnhancements"];
-    result.as_object_mut().unwrap().extend(json!({
+    result = merge(result, json!({
         "buildLabel": BUILD_LABEL, "schemaVersion": SCHEMA_VERSION,
         "exportDir": data.dataset_root.join("data/export").join(BUILD_LABEL),
         "selection": selection,
@@ -144,8 +144,9 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
             "enemyEnhancements": req.enhancements, "wikiEnhancements": {"schema": wiki["schema"],
             "status": wiki["overguard"]["status"].as_str().unwrap_or("manifest-only"),
             "unsupported": rows(&wiki["unsupported"])}},
-        "capacity": loadout.validation["capacity"], "capacityLimit": loadout.validation["capacityLimit"], "benchmarkTimeline": timeline,
-    }).as_object().unwrap().clone());
+        "capacity": loadout.validation["capacity"], "capacityLimit": loadout.validation["capacityLimit"],
+    }));
+    result["benchmarkTimeline"] = timeline;
     for (key, source) in [
         ("steadyDirectDps", "directDps"), ("dotSustainedDps", "dotDps"),
         ("nonDotStatusSustainedDps", "nonDotDps"), ("statusSustainedDps", "statusDps"),
@@ -165,29 +166,38 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
             for (name, _) in &req.forced { types.id(name); }
             let (fields, _, _) = snapshot(&effects, &[], &mut types)?;
             let core = weapon::core(&fields, &mut types, target.faction, target.bracket);
-            let (_, steady) = damage::status_and_steady(&fields, &core, &types, &target, &defs, HitLocation::BODY,
-                &forced, stance_status, stance_damage);
-            let total = num(&steady["totalDps"]);
+            let total = damage::steady_dps(&fields, &core, &types, &target, &defs, HitLocation::BODY,
+                &forced, stance_status, stance_damage, None);
             Ok(if total != 0.0 { total } else { damage::raw_sustained_dps(&fields, &core) })
         };
         let baseline = dps(&[])?;
-        let mut points = Vec::new();
+        let mut points = Vec::with_capacity(41);
+        let mut steady_point: Option<Value> = None;
         for index in 0..=40 {
             let elapsed = duration * index as f64 / 40.0;
+            if let Some(steady) = &steady_point {
+                let mut point = steady.clone();
+                point["time"] = json!(elapsed);
+                points.push(point);
+                continue;
+            }
             let arcane = arcanes.snapshot(&req, event_fields.as_ref().or(Some(&fields)), Some(elapsed))?;
-            let value = dps(&arcane.effects)?;
-            points.push(json!({"time": elapsed, "expectedDps": value, "dps": value, "baselineDps": baseline,
+            let value = if arcane.effects.is_empty() { baseline } else { dps(&arcane.effects)? };
+            let point = json!({"time": elapsed, "expectedDps": value, "dps": value, "baselineDps": baseline,
                 "gainPercent": if baseline > 0.0 { (value / baseline - 1.0) * 100.0 } else { 0.0 },
                 "expectedStacks": arcane.states.iter().map(|v| num(&v["expectedStacks"])).collect::<Vec<_>>(),
                 "uptime": arcane.states.iter().map(|v| num(&v["expectedUptime"])).collect::<Vec<_>>(),
                 "arcanes": arcane.states.iter().map(|v| json!({"query": v["query"], "expectedStacks": v["expectedStacks"],
                     "uptime": v["expectedUptime"]})).collect::<Vec<_>>(),
-                "unsupported": arcane.notes}));
+                "unsupported": arcane.notes});
+            if elapsed >= arcane.steady_after { steady_point = Some(point.clone()); }
+            points.push(point);
         }
-        result["timeline"] = json!({"model": "manual-expected-target-dps", "durationSeconds": duration, "points": points,
+        result["timeline"] = json!({"model": "manual-expected-target-dps", "durationSeconds": duration, "points": null,
             "assumptions": ["on-hit/on-crit/on-headshot rates use the selected modded stats",
                 "triggerRate uses the exported chance and duration Poisson approximation",
                 "target defenses and status ticks are held at each snapshot"]});
+        result["timeline"]["points"] = Value::Array(points);
     }
     Ok(result)
 }
@@ -247,7 +257,8 @@ fn probability(stats: &Value) -> Value {
 }
 
 fn merge(mut left: Value, right: Value) -> Value {
-    left.as_object_mut().unwrap().extend(right.as_object().unwrap().clone());
+    let Value::Object(fields) = right else { unreachable!("expected JSON object") };
+    left.as_object_mut().unwrap().extend(fields);
     left
 }
 

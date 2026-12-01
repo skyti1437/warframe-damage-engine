@@ -480,7 +480,7 @@ struct ModeCache {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum ReplayPart { Radial(usize), Slam, Field, Terminal, StugEmbed, StugExplosion, StugChild,
+pub(super) enum ReplayPart { Heavy(usize), Radial(usize), Slam, Field, Terminal, StugEmbed, StugExplosion, StugChild,
     DiscImpact, DiscBlast, DiscAura }
 
 #[derive(Clone)]
@@ -648,15 +648,19 @@ impl<'a> Weapon<'a> {
         let mut total = 0.0;
         let mut unsupported = std::collections::BTreeSet::new();
         let mut all_skipped = Vec::new();
-        for component in components {
-            let mut damage = component["damage"].clone();
-            if !truth(&damage["types"]) { continue; }
+        for (index, component) in components.iter().enumerate() {
+            if !truth(&component["damage"]["types"]) { continue; }
             let count = component.get("count").map_or(Some(1.0), Value::as_f64);
             let Some(count) = count.filter(|n| *n > 0.0) else { continue; };
-            damage.as_object_mut().unwrap().remove("components");
-            damage.as_object_mut().unwrap().remove("radial");
-            let mode = json!({"damage": damage, "multishot": count, "fireRate": 0.0, "reloadTime": 0.0});
-            let fields = self.reduce(0, &mode, &Value::Null, effects, false, status_count, false, true, skipped)?;
+            let prep = self.cached_part(0, ReplayPart::Heavy(index), || {
+                let mut damage = component["damage"].clone();
+                damage.as_object_mut().unwrap().remove("components");
+                damage.as_object_mut().unwrap().remove("radial");
+                let mut mode = json!({"multishot": count, "fireRate": 0.0, "reloadTime": 0.0});
+                mode["damage"] = damage;
+                self.prepare(0, &mode, &Value::Null, false, false)
+            })?;
+            let fields = self.reduce_prepared(0, &prep, effects, status_count, true, skipped);
             let count = fields.multishot;
             if metadata {
                 let vector: serde_json::Map<_, _> = fields.damage_types.0.iter().map(|&(id, value)| {
@@ -718,9 +722,14 @@ impl<'a> Weapon<'a> {
 
     pub fn prepare_replay_part(&self, index: usize, part: ReplayPart,
         prepare_mode: impl FnOnce() -> Value) -> SimResult<Rc<ModsPrep>> {
+        self.cached_part(index, part, || self.prepare(index, &prepare_mode(), self.profile(index), false, true))
+    }
+
+    fn cached_part(&self, index: usize, part: ReplayPart,
+        prepare: impl FnOnce() -> SimResult<ModsPrep>) -> SimResult<Rc<ModsPrep>> {
         let mut parts = self.cache[index].parts.borrow_mut();
         if let Some(prep) = parts.get(&part) { return Ok(Rc::clone(prep)); }
-        let prep = Rc::new(self.prepare(index, &prepare_mode(), self.profile(index), false, true)?);
+        let prep = Rc::new(prepare()?);
         parts.insert(part, Rc::clone(&prep));
         Ok(prep)
     }
