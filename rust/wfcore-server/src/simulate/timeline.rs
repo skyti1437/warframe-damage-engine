@@ -107,7 +107,28 @@ impl Provider<'_> {
         }
         let profile = self.weapon.profile(index);
         let mode = &self.weapon.modes[index];
-        let mut packet = Packet::new(self.weapon.reduce_mode(index, &effects, false, count, heavy, &[])?);
+        let fields = if let Some(radial) = self.schedule.and_then(|schedule| schedule.slam_base.as_ref()) {
+            let prep = self.weapon.prepare_replay_part(index, ReplayPart::Slam, || {
+                let mut slam = mode.clone();
+                let base = named(&mode["damage"]["types"]);
+                // 径向基伤先取震地倍率，随后才加灵化固定基伤、应用物理与元素 MOD。
+                let damage = if let Some(kind) = radial.damage_type.as_deref().filter(|t| !matches!(*t, "DT_PHYSICAL" | "DT_ANY")) {
+                    json!({(kind): psum(base.iter().map(|(_, value)| *value)) * radial.scale})
+                } else {
+                    Value::Object(base.into_iter().map(|(kind, value)| (kind, json!(value * radial.scale))).collect())
+                };
+                slam["damage"]["types"] = damage;
+                if let Some(chance) = radial.proc_chance {
+                    slam["damage"]["procChance"] = json!(chance);
+                }
+                slam["damage"]["source"] = json!("RadialDamage");
+                slam
+            })?;
+            self.weapon.reduce_prepared(index, &prep, &effects, count, heavy, &[])
+        } else {
+            self.weapon.reduce_mode(index, &effects, false, count, heavy, &[])?
+        };
+        let mut packet = Packet::new(fields);
         packet.mode = index;
         if index == 2 && self.onos_cost.is_some() {
             packet.requires_full_ammo = true;

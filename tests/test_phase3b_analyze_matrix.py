@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from tests.test_phase2a_server import CONTENT_TYPE, FINGERPRINT, GOLDEN, HOST, ROOT, SERVER, free_port, ready_server
 from tests.test_phase2b_simulate import ARCANES, BRATON, GLAIVE, ORTHOS, STANCES, TARGET
-from tests.test_phase2b_simulate import standalone_simulate_response
+from tests.test_phase2b_simulate import standalone_simulate_response, standalone_slam_response
 from tools.phase0_benchmark_and_record import differences, stable_response
 
 
@@ -204,6 +204,14 @@ class Phase3bAnalyzeMatrixTests(unittest.TestCase):
                         # 原位重生后的毒气余跳使此次搜索额外通过两个剪枝候选。
                         expected["searchStatus"]["work"]["evaluations"] += 67
                         expected["searchWork"]["evaluations"] += 67
+                    if entry["id"] == "melee-combo":
+                        # 普攻搜索同时返回重击面板，近战紫卡暴率在该面板翻倍。
+                        actual = expected["actual"]
+                        component = actual["heavyComponents"][0]
+                        component["damage"]["critChance"] = 1.2664319472319998
+                        heavy_damage = 425166.91028331936
+                        component["expectedDamage"] = heavy_damage
+                        actual.update(heavyDamage=heavy_damage, heavyAttackDps=heavy_damage)
                     if entry["id"] == "incarnon-route-screen":
                         # 毒气余跳影响这条词条搜索的得分与剪枝。
                         stat = next(row for row in expected["recommendedPositiveTiers"][3]["stats"]
@@ -232,6 +240,11 @@ class Phase3bAnalyzeMatrixTests(unittest.TestCase):
             with self.subTest(case=entry["id"]):
                 self.assertEqual(result["status"], 200, result["response"])
                 expected = app.trait_matrix_payload(entry["body"])
+                if entry["id"] == "glaive-throw":
+                    # 重召回爆炸使用两倍紫卡暴率，投掷直击沿用普通系数。
+                    for sign, changes in (("positive", (36.63, 48.36)), ("negative", (-29.31, -19.34))):
+                        crit = next(row for row in expected["matrix"][sign] if row["code"] == "0")
+                        crit["pct_31"], crit["pct_21"] = changes
                 if entry["id"] == "null-exilus":
                     # 冻结 Python 参考在宿主死亡时结束毒气，独立 Rust 继续结算原地气云。
                     gas = next(row for row in expected["matrix"]["positive"] if row["code"] == "GA")
@@ -249,6 +262,19 @@ class Phase3bAnalyzeMatrixTests(unittest.TestCase):
                     if row.pop("elem_build_roll", kept) != kept:
                         row["elem_build"] = None
             self.assert_same(MATRIX, filtered, result["response"])
+
+    def test_matrix_search_without_a_community_incarnon_route(self):
+        weapon = "/Lotus/Weapons/Tenno/Zariman/Pistols/HeavyPistol/ZarimanHeavyPistol"
+        common = {"weapon": weapon, "fireMode": 1, "enemy": TARGET, "windowSeconds": 3,
+                  "slotCount": 2, "roll": "3+1-", "profile": "fast", "autoArcane": False}
+        rows = self.requests([
+            case("auto", MATRIX, common),
+            case("invalid", MATRIX, {**common, "incarnonChoices": {"tier2": "2-99"}}),
+        ])
+        self.assertEqual(rows[0]["status"], 200, rows[0]["response"])
+        self.assertEqual(set(rows[0]["response"]["build"]["incarnonChoices"]), {"tier2", "tier3", "tier4", "tier5"})
+        self.assertGreater(rows[0]["response"]["matrix"]["baseline_kpm"], 0)
+        self.assertEqual(rows[1]["status"], 422)
 
     def test_invalid_requests(self):
         analysis = live_analyze_cases()[0]["body"]
@@ -298,7 +324,7 @@ def standalone_golden_response(entry):
     if entry["path"] in {"/api/health", ANALYZE}:
         expected = dict(expected, engineFingerprint=FINGERPRINT)
     if entry["id"] != "analyze-burston-riven":
-        return expected
+        return standalone_slam_response(entry, expected)
     expected = copy.deepcopy(expected)
     score = 41.92283461486433
     expected["actual"].update(objectiveScore=score, scoringScore=score)

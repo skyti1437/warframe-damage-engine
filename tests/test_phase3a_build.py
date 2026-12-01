@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
+from tests.test_phase2b_simulate import standalone_slam_response
 from tests.test_phase2a_server import (
     CONTENT_TYPE, GOLDEN, HOST, ROOT, SERVER, free_port, ready_server,
 )
@@ -140,7 +141,7 @@ class Phase3aBuildTests(unittest.TestCase):
             with self.subTest(case=row["id"]):
                 reference = expected[row["id"]]["expected"]
                 self.assertEqual(row["status"], reference["status"], row["response"])
-                self.assert_same(reference["response"], row["response"])
+                self.assert_same(standalone_slam_response(expected[row["id"]], reference["response"]), row["response"])
 
     def test_live_build_parity(self):
         import app

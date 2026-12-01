@@ -60,7 +60,14 @@ impl Segment {
     }
 }
 
+pub(super) struct SlamBase {
+    pub scale: f64,
+    pub damage_type: Option<String>,
+    pub proc_chance: Option<f64>,
+}
+
 pub(super) struct Schedule {
+    pub slam_base: Option<SlamBase>,
     pub route: String,
     label: String,
     combo: Option<String>,
@@ -189,6 +196,7 @@ fn build(reference: &Value, weapon: &Value, route: Option<&str>, stance: Option<
     let tree = tree_path.map_or(&Value::Null, |path| &trees[path]);
     let mut selected_combo = None;
     let mut segments = Vec::new();
+    let mut slam_base = None;
     let damage = &row["damage"];
     let label = match route {
         "combo" if heavy => {
@@ -253,9 +261,12 @@ fn build(reference: &Value, weapon: &Value, route: Option<&str>, stance: Option<
             };
             // 导出的震地攻击提供中心命中的倍率，Slams 条目提供径向类型和强制异常。
             let mut hit = Hit::new("slam", 0.0, &Value::Null);
-            hit.atten = atten;
+            slam_base = Some(SlamBase {
+                scale: atten,
+                damage_type: slam["damageType"].as_str().map(str::to_owned),
+                proc_chance: slam["procChance"].as_f64(),
+            });
             hit.procs = slam["forcedProcs"].clone();
-            hit.damage_type = slam["damageType"].as_str().map(str::to_owned);
             hit.combo_hits = if is_heavy { 0.0 } else { 1.0 };
             hit.heavy = is_heavy;
             hit.combo_mult = is_heavy;
@@ -319,7 +330,7 @@ fn build(reference: &Value, weapon: &Value, route: Option<&str>, stance: Option<
     }.to_owned();
     Ok((!segments.is_empty()).then(|| Schedule {
         route: route.into(), label, combo: selected_combo, stance: tree_path.map(str::to_owned),
-        notes, segments, combo_spec: row["combo"].clone(), crit: num(&damage["crit"]), crit_mult: num(&damage["critMultiplier"]),
+        notes, segments, slam_base, combo_spec: row["combo"].clone(), crit: num(&damage["crit"]), crit_mult: num(&damage["critMultiplier"]),
     }))
 }
 
@@ -371,6 +382,23 @@ impl Schedule {
         if self.label == "heavy-attack" {
             return format!("攻击路线：重击连段（{} 击，1.0 攻速下 {seconds:.2} 秒一轮），逐次计算重击蓄力、连击倍率和消耗", hits.len());
         }
+        if let Some(radial) = &self.slam_base {
+            if self.route == "slamContinuous" {
+                return format!("攻击路线：连续震地（最低跳跃高度、取消后摇，按 0.2 秒一次）；一次范围打击 ×{}（靶在最小范围中心），每击使用当时已恢复的连击并消耗；频率采用用户给定操作条件，不受攻击速度缩短", radial.scale);
+            }
+            let slam = hits[0];
+            let (jump, height) = if self.route == "slam" { ("原地跳到最高点", 5) } else { ("垂直子弹跳", 10) };
+            let kind = if slam.heavy { "重击震地" } else { "震地" };
+            let damage = match radial.damage_type.as_deref().unwrap_or("武器原始类型") {
+                "DT_EXPLOSION" => "爆炸", "DT_IMPACT" => "冲击", "DT_PUNCTURE" => "穿刺",
+                "DT_SLASH" => "切割", "DT_FIRE" => "火焰", "DT_FREEZE" => "冰冻",
+                "DT_ELECTRICITY" => "电击", "DT_POISON" => "毒素", "DT_RADIATION" => "辐射",
+                "DT_GAS" => "毒气", "DT_MAGNETIC" => "磁力", "DT_VIRAL" => "病毒",
+                "DT_CORROSIVE" => "腐蚀", "DT_RADIANT" => "虚空", kind => kind,
+            };
+            let consumption = if slam.heavy { "，按攻击时的连击倍率并消耗连击" } else { "" };
+            return format!("攻击路线：{kind}（{jump}，{height} 米，1.0 攻速下 {seconds:.2} 秒一轮）；一次范围打击 ×{}（{damage}，可暴击，靶在中心）{consumption}", radial.scale);
+        }
         match self.route.as_str() {
             "combo" => {
                 let name = self.stance.as_deref().filter(|path| stance["path"] == *path)
@@ -384,21 +412,6 @@ impl Schedule {
                 };
                 let multiplier: f64 = hits.iter().map(|hit| hit.atten).sum();
                 format!("攻击路线：轻击连段（{name} · {combo}连段，{} 击 / 总倍率 {multiplier}，1.0 攻速下 {seconds:.2} 秒一轮）；逐次命中，连击数从初始连击逐击累加，嗜血类效果按实时档位", hits.len())
-            }
-            "slamContinuous" => format!("攻击路线：连续震地（最低跳跃高度、取消后摇，按 0.2 秒一次）；一次范围打击 ×{}（靶在最小范围中心），每击使用当时已恢复的连击并消耗；频率采用用户给定操作条件，不受攻击速度缩短", hits[0].atten),
-            "slam" | "slamBullet" => {
-                let slam = hits[0];
-                let (jump, height) = if self.route == "slam" { ("原地跳到最高点", 5) } else { ("垂直子弹跳", 10) };
-                let kind = if slam.heavy { "重击震地" } else { "震地" };
-                let damage = match slam.damage_type.as_deref().unwrap_or("") {
-                    "DT_EXPLOSION" => "爆炸", "DT_IMPACT" => "冲击", "DT_PUNCTURE" => "穿刺",
-                    "DT_SLASH" => "切割", "DT_FIRE" => "火焰", "DT_FREEZE" => "冰冻",
-                    "DT_ELECTRICITY" => "电击", "DT_POISON" => "毒素", "DT_RADIATION" => "辐射",
-                    "DT_GAS" => "毒气", "DT_MAGNETIC" => "磁力", "DT_VIRAL" => "病毒",
-                    "DT_CORROSIVE" => "腐蚀", "DT_RADIANT" => "虚空", kind => kind,
-                };
-                let consumption = if slam.heavy { "，按攻击时的连击倍率并消耗连击" } else { "" };
-                format!("攻击路线：{kind}（{jump}，{height} 米，1.0 攻速下 {seconds:.2} 秒一轮）；一次范围打击 ×{}（{damage}，可暴击，靶在中心）{consumption}", slam.atten)
             }
             "glaive" => {
                 let attenuation = |kind| hits.iter().find(|hit| hit.kind == kind).map_or(0.0, |hit| hit.atten);

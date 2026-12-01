@@ -370,9 +370,11 @@ pub(super) fn riven_terms(data: &EngineData, raw: &Value) -> SimResult<(Vec<Effe
             "FO" => "Orokin", "FT" => "Techrot", "FS" => "Scaldra", "E" => "CC_SLIDING", _ => "" };
         let operation = if matches!(code.as_str(), "4" | "5" | "6" | "7" | "B" | "N" | "P" | "Q" | "T" | "U" |
             "GA" | "CO" | "VI" | "RA" | "BL" | "MA" | "HR" | "PA") { "ADD" } else { "STACKING_MULTIPLY" };
-        effects.push(Effect::export(&json!({"upgradeType": rule[4], "operation": operation, "damageType": (!dtype.is_empty()).then_some(dtype),
+        let mut effect = Effect::export(&json!({"upgradeType": rule[4], "operation": operation, "damageType": (!dtype.is_empty()).then_some(dtype),
             "symbolFilter": symbol, "valuePerRank": amount, "validModifiers": if code == "HD" { json!(["PM_HEAVY_MELEE"]) } else { json!([]) }}),
-            &format!("riven:{code}")));
+            &format!("riven:{code}"));
+        effect.double_on_heavy_melee = code == "0";
+        effects.push(effect);
     }
     Ok((effects, skipped))
 }

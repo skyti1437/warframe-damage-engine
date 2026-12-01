@@ -16,7 +16,7 @@ python3 tools/package_rust_bundle.py --verify
 
 部署时解包并按 `manifest.json` 的 `upstreamFiles` 从固定上游提交取回 42 个数据文件，保留相对路径并逐个核对 `files` 中的 SHA-256。确保 `wfcore-server` 权限为 `0755`，在解包目录运行 `./wfcore-server --probe` 或 `./wfcore-server --port 8765`。运行进程只需要本机二进制和数据文件。
 
-服务使用评分算法版本、冻结数据、内置规则和打包修订量计算 FNV-1a 指纹。本版本的摘要和评分指纹均为 `5d240974ca33c5b3`。`--probe`、`/api/health` 和 `/api/analyze` 使用同一个指纹。历史发行包的评分指纹为 `535ed49f5a51149d`。
+服务使用评分算法版本、冻结数据、内置规则和打包修订量计算 FNV-1a 指纹。本版本的摘要和评分指纹均为 `ab82f779b4aad334`。`--probe`、`/api/health` 和 `/api/analyze` 使用同一个指纹。历史发行包的评分指纹为 `535ed49f5a51149d`。
 
 寇恩系模拟的 `benchmarkTimeline.spool` 记录前 512 次开火的时间、基础弹丸数、有效多重、射速和弹耗。
 

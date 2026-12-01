@@ -1,7 +1,7 @@
 //! 将导出的条件效果连接到内核事件，随实时层数重算属性。
 
 use super::{arcane, arcane_status, loadout, num, rows, text, truth, Request};
-use super::weapon::{condition_kind, Effect, Evolution, Trigger};
+use super::weapon::{condition_kind, Effect, Evolution, Trigger, Weapon};
 use serde_json::Value;
 use wfcore_lib::replay::{SourceInput, Types};
 
@@ -116,8 +116,10 @@ pub(super) fn source(record: &Value, condition: &Value, index: usize, kind: &str
 }
 
 impl Effects {
-    pub fn prepare(req: &Request<'_>, cards: &[loadout::Card<'_>], arcanes: &arcane::Equipped<'_>,
-                   effects: Vec<Effect>, evolution: &Evolution, route: Option<&str>, infinite: &Value, innate: &[Value]) -> Self {
+    pub fn prepare(weapon: &Weapon<'_>, cards: &[loadout::Card<'_>], arcanes: &arcane::Equipped<'_>,
+                   effects: Vec<Effect>, evolution: &Evolution, route: Option<&str>, infinite: &Value) -> Self {
+        let req = weapon.req;
+        let innate = weapon.innate;
         let double_tap = cards.iter().find_map(|card| super::mod_runtime::double_tap(card.raw, card.rank));
         let mut result = Self { static_terms: effects, sources: Vec::new(), tier_terms: Vec::new(), notes: Vec::new(), double_tap };
         let mut innate_start = None;
@@ -178,6 +180,25 @@ impl Effects {
         let (source_at, notes_at) = innate_start.unwrap_or((result.sources.len(), result.notes.len()));
         result.sources.splice(source_at..source_at, evolution.sources.iter().cloned());
         result.notes.splice(notes_at..notes_at, evolution.replay_notes.iter().cloned());
+        if let Some(native) = weapon.reference["nativeTriggers"].get(weapon.path) {
+            let kind = text(&native["kind"]);
+            let fixed = req.scenario.policy == "assumed_max";
+            let effects: Vec<_> = rows(&native["effects"]).iter().map(|row| {
+                let mut effect = Effect::export(row, text(&native["source"]));
+                effect.value = num(&row["value"]);
+                effect
+            }).collect();
+            let free_ammo = effects.iter().any(|e| e.upgrade == "WEAPON_AMMO_CONSUME_RATE"
+                && e.operation == "SET" && e.value == 0.0);
+            result.sources.push(Trigger {
+                id: text(&native["id"]).into(), label: text(&native["label"]).into(),
+                kind: kind.into(), condition_text: condition_text(kind).into(),
+                cap: native["maxStacks"].as_f64().unwrap_or(1.0), duration: num(&native["duration"]),
+                chance: native["perEvent"].as_f64().unwrap_or(1.0), fixed, hold: false,
+                effects, victim_proc_type: None,
+                replay: SourceInput { free_ammo: !fixed && free_ammo, ..SourceInput::default() },
+            });
+        }
         result
     }
 

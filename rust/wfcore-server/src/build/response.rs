@@ -148,7 +148,7 @@ pub(super) fn payload(eval: &Evaluator<'_>, search: &Search<'_>, best: &Evaluati
     let target = if req.target["path"] == "__custom_enemy__" { &req.target }
         else { catalog.enemies.get(text(&req.target["path"])).or(selected_target).unwrap_or(&req.target) };
     let scope = search.scope;
-    let incarnon_policy = weapon::Evolution::resolve(eval.data, req)?.policy;
+    let incarnon_policy = weapon::Evolution::resolve_initial(eval.data, req, report.get("incarnon").is_some())?.policy;
     Ok(json!({
         "buildLabel":super::super::BUILD_LABEL, "schemaVersion":super::super::SCHEMA_VERSION,
         "weapon":identity(req.weapon), "weaponType":weapon_meta["weaponType"], "fireMode":req.mode,

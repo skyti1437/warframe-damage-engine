@@ -138,8 +138,9 @@ fn solve(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, m
         (!key.is_empty() && !raw["setPieces"].is_null() && (raw["selectable"] == false
             || (!truth(&raw["selectable"]) && !truth(&raw["compatibility"])))).then_some((key, raw))
     }).collect();
-    let evolution = Evolution::resolve(data, &req)?;
-    let auto_route = analysis.is_none() && body.get("autoIncarnon").is_some_and(|v| v == true) && truth(&evolution.choices);
+    let auto_incarnon = analysis.is_none() && body.get("autoIncarnon").is_some_and(|v| v == true);
+    let evolution = Evolution::resolve_initial(data, &req, auto_incarnon)?;
+    let auto_route = auto_incarnon && truth(&evolution.choices);
     let auto_arcane = analysis.is_none() && body.get("autoArcane").is_some_and(|v| v == true);
     let arcane_rows = auto::arcane_rows(data, catalog, &req, scope.include_arcanes, auto_arcane);
     let arcanes = if analysis.is_some() { arcane::Equipped::resolve_analysis(data, catalog, &req)? }

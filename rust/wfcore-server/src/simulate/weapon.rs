@@ -10,6 +10,7 @@ use wfcore_lib::{
 #[derive(Clone)]
 pub(super) struct Effect {
     pub value: f64,
+    pub double_on_heavy_melee: bool,
     pub condition: Option<String>,
     definition: Rc<EffectDefinition>,
 }
@@ -47,6 +48,7 @@ impl Effect {
         let string = |key: &str| raw[key].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
         Self {
             value: num(&raw["valuePerRank"]),
+            double_on_heavy_melee: false,
             condition: string("conditionTag"),
             definition: Rc::new(EffectDefinition {
                 row: OnceCell::new(),
@@ -275,6 +277,10 @@ fn passive_condition(condition: &Value) -> bool {
 
 impl Evolution {
     pub fn resolve(data: &EngineData, req: &Request<'_>) -> SimResult<Self> {
+        Self::resolve_initial(data, req, false)
+    }
+
+    pub fn resolve_initial(data: &EngineData, req: &Request<'_>, auto_search: bool) -> SimResult<Self> {
         let mut result = Self {
             choices: json!({}), policy: json!({}), effects: Vec::new(), notes: Vec::new(), replay_notes: Vec::new(),
             last_multishot: 0.0, last_burst: false, puncture_strip: 0.0, onos_crit_per_hit: 0.0, sources: Vec::new(),
@@ -351,7 +357,7 @@ impl Evolution {
             if requested.is_some() && picked.is_none() {
                 return Err(format!("灵化阶段 {tier_key} 没有选项 {}", requested.unwrap()));
             }
-            let branch = if let Some(branch) = picked { branch } else if branches.len() == 1 { &branches[0] } else {
+            let branch = if let Some(branch) = picked { branch } else if branches.len() == 1 || auto_search { &branches[0] } else {
                 return Err(format!("灵化阶段 {tier_key} 需要指定可用的进化选项"));
             };
             let id = text(&branch["id"]);
@@ -474,7 +480,7 @@ struct ModeCache {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum ReplayPart { Radial(usize), Field, Terminal, StugEmbed, StugExplosion, StugChild,
+pub(super) enum ReplayPart { Radial(usize), Slam, Field, Terminal, StugEmbed, StugExplosion, StugChild,
     DiscImpact, DiscBlast, DiscAura }
 
 #[derive(Clone)]
@@ -816,7 +822,10 @@ impl<'a> Weapon<'a> {
         let innate = self.innate_effects(index);
         let installed = || effects.iter().chain(innate);
         let mut entries: Vec<_> = installed().filter(|effect| effect.upgrade != super::mod_runtime::CONSECUTIVE_DAMAGE)
-            .enumerate().map(|(index, effect)| (effect.classify(index, self.req, heavy), effect.value)).collect();
+            .enumerate().map(|(index, effect)| {
+                let value = if effect.double_on_heavy_melee && heavy && self.req.melee { 2.0 * effect.value } else { effect.value };
+                (effect.classify(index, self.req, heavy), value)
+            }).collect();
         let fire_rate = self.req.scenario.elemental_ammo.fire_rate;
         if fire_rate > 0.0 {
             let effect = Effect::export(&json!({"upgradeType": "WEAPON_FIRE_RATE",

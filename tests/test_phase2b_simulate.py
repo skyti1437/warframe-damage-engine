@@ -18,6 +18,7 @@ from tools.phase0_benchmark_and_record import differences
 
 BRATON = "/Lotus/Weapons/Tenno/Rifle/BratonPrime"
 ORTHOS = "/Lotus/Weapons/Tenno/Melee/Polearms/PrimePolearmWeapon"
+MAGISTAR = "/Lotus/Weapons/Tenno/Melee/Maces/PaladinMace/PaladinMaceWeapon"
 FRAGOR = "/Lotus/Weapons/Tenno/Melee/PrimeFragor/PrimeFragor"
 LEX = "/Lotus/Weapons/Tenno/Pistols/PrimeLex/PrimeLex"
 BURSTON = "/Lotus/Weapons/Tenno/LongGuns/PrimeBurston/PrimeBurston"
@@ -60,9 +61,23 @@ def standalone_status_limitations(response):
     return response
 
 
+def standalone_slam_response(entry, expected):
+    """将径向基伤修正应用到冻结样本的受影响字段。"""
+    if not entry["id"].endswith("magistar-slam-bullet"):
+        return expected
+    expected = copy.deepcopy(expected)
+    deltas = json.loads(GOLDEN.with_name("radial_slam_delta.json").read_text(encoding="utf-8"))
+    for path, value in deltas[entry["id"]]:
+        parent = expected
+        for key in path[:-1]:
+            parent = parent[key]
+        parent[path[-1]] = value
+    return expected
+
+
 def standalone_simulate_response(entry):
     """在冻结回执上叠加已确认的独立 Rust 行为。"""
-    expected = standalone_status_limitations(entry["expected"]["response"])
+    expected = standalone_slam_response(entry, standalone_status_limitations(entry["expected"]["response"]))
     if entry["id"] != "simulate-torid-cycle":
         return expected
     delta = json.loads(GOLDEN.with_name("phase1_torid_beam_delta.json").read_text(encoding="utf-8"))
@@ -286,6 +301,112 @@ class Phase2bSimulateTests(unittest.TestCase):
         self.assertEqual(limited["reloads"], 2)
         self.assertEqual([shot["pellets"] for shot in limited["spool"][:9]], [*range(1, 9), 1])
         self.assertTrue(all(point["ammo"] >= 0 for point in limited["points"]))
+
+    def test_dual_toxocyst_frenzy_tracks_headshots_and_charge_ammo(self):
+        common = {
+            "weapon": "/Lotus/Weapons/Infested/Pistols/InfVomitGun/InfVomitGunWep",
+            "enemy": TARGET, "level": 170, "steelPath": True, "windowSeconds": 6,
+            "enemyEnhancements": {"noOverguard": True, "shieldOverride": 0},
+            "scenario": {"incarnonCycle": False},
+        }
+        cases = [{"id": label, "body": {**common, "fireMode": mode, "headshotChance": aim}}
+                 for label, mode, aim in (("body", 0, 0), ("head", 0, 1), ("form-head", 1, 1))]
+        cases.append({"id": "expires", "body": {**cases[1]["body"], "riven": {
+            "stats": [{"code": "R", "value": 95, "negative": True}]}}})
+        cases.append({"id": "fixed", "body": {**cases[0]["body"], "scenario": {
+            "incarnonCycle": False, "triggerPolicy": "assumed_max"}}})
+        timelines = {}
+        sources = {}
+        for row in self.simulate(cases):
+            self.assertEqual(row["status"], 200, row["response"])
+            timeline = timelines[row["id"]] = row["response"]["benchmarkTimeline"]
+            sources[row["id"]] = next(s for s in timeline["triggerSeries"] if s["id"] == "dual-toxocyst-frenzy")
+        self.assertEqual(sources["body"]["uptime"], 0)
+        self.assertNotIn("DT_POISON", timelines["body"]["procCounts"])
+        self.assertGreater(timelines["head"]["procCounts"]["DT_POISON"], 0)
+        self.assertGreater(timelines["head"]["shots"], 2 * timelines["body"]["shots"])
+        self.assertEqual(timelines["head"]["points"][-1]["ammo"], 11)
+        self.assertEqual(timelines["form-head"]["points"][-1]["ammo"], 270 - timelines["form-head"]["shots"])
+        self.assertEqual(timelines["expires"]["shots"], 1)
+        self.assertEqual(sources["expires"]["series"],
+                         [float(point["time"] < 3) for point in timelines["expires"]["points"]])
+        self.assertEqual(sources["fixed"]["simulationMode"], "fixed")
+        self.assertEqual(timelines["fixed"]["points"][-1]["ammo"], 12)
+
+    def test_magistar_slam_base_and_heavy_riven_crit(self):
+        common = {
+            "weapon": MAGISTAR, "incarnonChoices": {"tier2": "2-1", "tier3": "3-1", "tier4": "4-2"},
+            "damageModel": "custom", "level": 1, "windowSeconds": 2, "headshotChance": 0,
+            "defenseSnapshot": {"health": 1e8, "armour": 0, "shield": 0, "baseLevel": 1,
+                                "healthType": "RK_FLESH", "armourType": "RK_ARMOR",
+                                "shieldType": "RK_SHIELD", "factionResistance": "RK_NEUTRAL"},
+        }
+        white = {"code": "0", "value": 100, "negative": True}
+        probes = {"base": [], "crit": [{"code": "0", "value": 100}], "white": [white],
+                  "impact": [white, {"code": "8", "value": 100}]}
+        cases = []
+        for route in ("slamBullet", "combo"):
+            for name, stats in probes.items():
+                body = {**common, "scenario": {"heavyAttack": route == "slamBullet",
+                                               "combatState": {"meleeRoute": route}}}
+                if stats:
+                    body["riven"] = {"stats": stats, "rank": 8}
+                cases.append({"id": f"{route}-{name}", "body": body})
+        rows = self.simulate(cases)
+        self.assertTrue(all(row["status"] == 200 for row in rows))
+        replies = {row["id"]: row["response"] for row in rows}
+        # WFSim M69 的无阵营加成白字重震为 630 + 100。
+        slam = replies["slamBullet-white"]["benchmarkTimeline"]
+        self.assertEqual(slam["shots"], 1)
+        self.assertAlmostEqual(slam["directWindow"], 730, places=4)
+        self.assertAlmostEqual(replies["slamBullet-impact"]["benchmarkTimeline"]["directWindow"], slam["directWindow"])
+        self.assertGreater(replies["combo-impact"]["benchmarkTimeline"]["directWindow"],
+                           replies["combo-white"]["benchmarkTimeline"]["directWindow"])
+        for route, multiplier in (("slamBullet", 3), ("combo", 2)):
+            base = replies[f"{route}-base"]["moddedStats"]["critChance"]
+            self.assertAlmostEqual(replies[f"{route}-crit"]["moddedStats"]["critChance"], base * multiplier)
+
+    def test_magistar_duplicate_and_heat_on_heavy_slam(self):
+        mods = (
+            ("DualStat/FireEventMeleeMod", 3), ("WeaponCritChanceMod", 5), ("WeaponMeleeSlamDamageMod", 3),
+            ("WeaponFireDamageMod", 5), ("DualStat/CorruptedHeavyDamageChargeSpeedMod", 3), ("WeaponCritDamageMod", 5),
+            ("Expert/WeaponMeleeDamageModExpert", 10), ("Intermediate/WeaponStunChanceModIntermediate", 5),
+        )
+        common = {
+            "weapon": MAGISTAR, "enemy": TARGET, "level": 170, "steelPath": True, "headshotChance": 0,
+            "windowSeconds": 30, "enemyEnhancements": {"noOverguard": True},
+            "scenario": {"heavyAttack": True, "combatState": {"meleeRoute": "slamBullet"}},
+            "stancePath": f"{STANCES}/HammerCmbOneMeleeTree",
+            "incarnonChoices": {"tier2": "2-1", "tier3": "3-1", "tier4": "4-2"},
+            "mods": [{"path": f"{MODS}/Melee/{name}", "rank": rank, "slot": i} for i, (name, rank) in enumerate(mods)],
+            "arcanes": [{"path": f"{ARCANES}/Offensive/ReplayLightCritHits", "rank": 5}],
+        }
+        crit = {"rank": 8, "stats": [{"code": "0", "value": 202.5}]}
+        short = {"rank": 8, "stats": [{"code": "3", "value": 90, "negative": True}]}
+        probes = {"base": common, "crit": {**common, "riven": crit}, "short": {**common, "riven": short},
+                  "no_arcane": {**common, "arcanes": []}, "no_arcane_crit": {**common, "arcanes": [], "riven": crit}}
+        rows = self.simulate([{"id": name, "body": body} for name, body in probes.items()])
+        self.assertTrue(all(row["status"] == 200 for row in rows))
+        timeline = {row["id"]: row["response"]["benchmarkTimeline"] for row in rows}
+        self.assertEqual(timeline["base"]["shots"], 11)
+        self.assertAlmostEqual(timeline["base"]["windowDps"], 30438.35, places=2)
+        self.assertAlmostEqual(timeline["crit"]["windowDps"], 20275.25, places=2)
+        self.assertEqual(timeline["crit"]["windowDps"], timeline["no_arcane_crit"]["windowDps"])
+        self.assertGreater(timeline["no_arcane_crit"]["killsPerMinute"], timeline["no_arcane"]["killsPerMinute"])
+        self.assertGreater(timeline["base"]["dotByType"]["DT_FIRE"], 0)
+        self.assertEqual(timeline["short"]["dotByType"].get("DT_FIRE", 0), 0)
+        self.assertAlmostEqual(timeline["short"]["windowDps"], 4633.42, places=2)
+
+    def test_fragor_slam_uses_radial_status_chance(self):
+        common = {"weapon": FRAGOR, "enemy": TARGET, "level": 170, "windowSeconds": 2,
+                  "scenario": {"heavyAttack": True, "combatState": {"meleeRoute": "slamBullet"}}}
+        cases = [{"id": "base", "body": common},
+                 {"id": "status", "body": {**common, "riven": {"rank": 8, "stats": [{"code": "2", "value": 100}]}}}]
+        for row, expected in zip(self.simulate(cases), (0.1, 0.2), strict=True):
+            self.assertEqual(row["status"], 200, row["response"])
+            timeline = row["response"]["benchmarkTimeline"]
+            self.assertEqual(timeline["shots"], 1)
+            self.assertAlmostEqual(timeline["procCounts"]["DT_EXPLOSION"], expected)
 
     def test_innate_initial_combo_and_venka_top_tier(self):
         common = {"enemy": TARGET, "windowSeconds": 3}
@@ -578,7 +699,7 @@ class Phase2bSimulateTests(unittest.TestCase):
                 "arcanes": [{"path": f"{ARCANES}/Offensive/SecondaryCritOnHit", "rank": 4, "stacks": 7, "uptime": 0.6}],
             }},
         ]
-        from wfarsenal import damage
+        from wfarsenal import damage, melee_sequence
 
         innate_terms = damage._innate_terms
         combo = damage.ModEffect("WEAPON_MELEE_COMBO_INITIAL_BONUS", "ADD", 30.0,
@@ -588,8 +709,20 @@ class Phase2bSimulateTests(unittest.TestCase):
             terms = innate_terms(path, mode)
             return (*terms, combo) if path == FRAGOR else terms
 
-        # 旧 Python 保持冻结，测试只给它补同一份固有连击输入后逐字段比对。
-        with patch.object(damage, "_innate_terms", side_effect=reference_terms):
+        build_schedule = melee_sequence.build_schedule
+
+        def reference_schedule(weapon, *args, **kwargs):
+            schedule = build_schedule(weapon, *args, **kwargs)
+            if weapon["path"] == FRAGOR and schedule and schedule["route"] in ("slam", "slamBullet"):
+                # 冻结引擎从普通挥击起算。为参考重震送入相同的 10% 基础触发率。
+                base_chance = weapon["fireModes"][0]["damage"]["procChance"]
+                for segment in schedule["segments"]:
+                    if hit := segment.get("hit"):
+                        hit["procAtten"] = 0.1 / base_chance
+            return schedule
+
+        with patch.object(damage, "_innate_terms", side_effect=reference_terms), \
+                patch.object(melee_sequence, "build_schedule", side_effect=reference_schedule):
             self.assert_live_parity(app, cases)
 
     def assert_live_parity(self, app, cases):

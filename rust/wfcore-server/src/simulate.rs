@@ -92,9 +92,8 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
             json!({"eximus": false, "noOverguard": true}))
     };
     let replay_target = Target::new(replay_target, data);
-    let replay_effects = events::Effects::prepare(&req, &loadout.cards, &arcanes, effects.clone(), &evolution,
-        schedule.as_ref().map(|s| s.route.as_str()), &data.mechanics["infinite-conditions"]["sources"],
-        weapon.innate);
+    let replay_effects = events::Effects::prepare(&weapon, &loadout.cards, &arcanes, effects.clone(), &evolution,
+        schedule.as_ref().map(|s| s.route.as_str()), &data.mechanics["infinite-conditions"]["sources"]);
     let timeline = timeline::calculate(&weapon, &evolution, &fields, &req, &replay_target,
         replay_level, replay_steel, &replay_enhancements, &replay_effects, schedule.as_ref(), &arcanes, stance_status, stance_damage)?;
     let mut unsupported: BTreeSet<String> = fields.unsupported.iter().chain(&evolution.notes)

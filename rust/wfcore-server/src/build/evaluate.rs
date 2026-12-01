@@ -124,8 +124,8 @@ impl Evaluator<'_> {
         let weapon = self.weapon.with_request(req);
         let installed: Vec<_> = selected.iter().map(|i| &self.cards[*i]).chain(special)
             .map(|card| loadout::Card::installed(card.raw, card.rank)).collect();
-        let effects = events::Effects::prepare(req, &installed, self.arcanes, terms, self.evolution,
-            self.schedule.map(|s| s.route.as_str()), self.infinite_conditions, weapon.innate);
+        let effects = events::Effects::prepare(&weapon, &installed, self.arcanes, terms, self.evolution,
+            self.schedule.map(|s| s.route.as_str()), self.infinite_conditions);
         let replay = |scale| {
             timeline::replay_window(&weapon, self.evolution, fields, req, self.target, req.level,
                 req.steel, &req.enhancements, self.replay_defenses, scale, &effects, self.schedule, self.arcanes,
