@@ -32,10 +32,11 @@ const ST_STACK_NAMES: [&str; 6] = ["heat", "viral", "corrosive", "magnetic", "co
 pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>) -> SimResult<Value> {
     let path = text(fields.get("weapon").unwrap_or(&Value::Null)).trim();
     let meta = catalog.weapons.get(path).ok_or("weapon 必须是已导出的武器路径")?;
-    let raw_weapon = data.weapon(path).ok_or("weapon 缺少战斗数据")?;
+    let mut raw_weapon = data.weapon(path).ok_or("weapon 缺少战斗数据")?;
     if meta["available"] == false {
         return Err(meta["issue"].as_str().unwrap_or("weapon 不可用").into());
     }
+    let innate = request::apply_innate(fields, &mut raw_weapon)?;
     let req = Request::parse_weapon(data, catalog, fields, &raw_weapon)?;
     let weapon = Weapon::new(data, &req);
     let evolution = Evolution::resolve(data, &req)?;
@@ -115,7 +116,7 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
         "mods": loadout.selection, "setPieces": loadout.set_pieces, "fireMode": req.mode, "scenario": scenario, "targetLevel": req.level,
         "armourStrip": req.strip, "elementalArmourStrip": req.elemental_strip, "steelPath": req.steel,
         "enemyEnhancements": req.enhancements, "slotCount": req.slot_count, "arcanes": arcane.states, "stance": stance, "exilus": loadout.exilus});
-    let mut modded = damage::panel(&fields, &core, &types);
+    let mut modded = damage::panel(&fields, &core, &types, rows(&req.weapon["innateElementCandidates"]));
     if heavy.is_object() { modded = merge(modded, heavy); }
     modded["stanceMultiplier"] = json!(stance_damage);
     for key in ["sustainedDps", "burstDps"] { modded[key] = json!(num(&modded[key]) * stance_damage); }
@@ -138,8 +139,8 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
             "statusSustained": "steady", "statusSustainedDps": "steady", "dotSustainedDps": "steady",
             "nonDotStatusSustainedDps": "steady", "steadyDirectDps": "steady", "totalSustainedDps": "steady",
             "killTimeline": "steady", "benchmarkTimeline": "windowed"},
-        "specialSlotPolarities": special_slots, "innateElement": null,
-        "innateElementCandidates": [], "incarnonChoices": evolution.choices, "incarnonPolicy": evolution.policy,
+        "specialSlotPolarities": special_slots, "innateElement": innate,
+        "innateElementCandidates": rows(&req.weapon["innateElementCandidates"]), "incarnonChoices": evolution.choices, "incarnonPolicy": evolution.policy,
         "diagnostics": {"unsupported": unsupported, "skipped": skipped, "capacity": loadout.base_capacity, "polarity": "checked",
             "enemyEnhancements": req.enhancements, "wikiEnhancements": {"schema": wiki["schema"],
             "status": wiki["overguard"]["status"].as_str().unwrap_or("manifest-only"),

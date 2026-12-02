@@ -2,6 +2,7 @@
 
 use super::{num, rows, text, truth, Request, SimResult};
 use crate::data::EngineData;
+use super::weapon::ReplayPart;
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use wfcore_lib::replay::{HitSpec, MeleeHit, MeleeSegment, MeleeSpec, Types};
@@ -25,6 +26,8 @@ struct Hit {
     crit: Option<f64>,
     crit_mult: Option<f64>,
     can_crit: bool,
+    lands: bool,
+    component: Option<(ReplayPart, Value)>,
     heavy: bool,
     combo_mult: bool,
     consumes: bool,
@@ -41,9 +44,20 @@ impl Hit {
         Self { kind, at, atten: get(&props["atten"], 1.0), proc_atten: get(&props["procAtten"], 1.0),
             procs: props["extraProcs"].clone(), combo_hits: get(&props["comboHits"], 1.0),
             pct: props["damagePct"].clone(), damage_type: None, crit: None, crit_mult: None,
-            can_crit: true, heavy: false, combo_mult: false, consumes: false, radial: false,
+            can_crit: true, lands: true, component: None, heavy: false, combo_mult: false, consumes: false, radial: false,
             slam: false, phase: 0, throw: false, bounce: false, no_co: false }
     }
+}
+
+// The charged projectile and its recall carry their own elemental base, crit and status.
+fn glaive_damage(weapon: &Value, projectile: &Value, kind: &str) -> Option<Value> {
+    let source = projectile["path"].as_str().filter(|p| !p.is_empty())?;
+    let part = rows(&weapon["heavyAttack"]["components"]).iter().find(|part|
+        part["kind"] == kind && part["source"] == source && part["damage"]["types"].is_object())?;
+    let mut damage = part["damage"].clone();
+    // The throw schedule installs the forced procs for each impact once.
+    damage.as_object_mut()?.remove("forcedProcs");
+    Some(damage)
 }
 
 struct Segment {
@@ -66,9 +80,39 @@ pub(super) struct SlamBase {
     pub proc_chance: Option<f64>,
 }
 
+const SAMPOTES: &str = "/Lotus/Weapons/Tenno/Melee/Hammer/DaxDuviriHammer/DaxDuviriHammerWeapon";
+
+// WFSim data/weapons/melee/sampotes_heavy_slam.yaml, aligned_z profile.
+pub(super) struct SlamWave {
+    hit: Hit,
+    delays: Vec<f64>,
+}
+
+impl SlamWave {
+    // Distances are measured from the landing point along the player's facing.
+    // WFSim's single humanoid target extends 0.25 m from its centre.
+    fn surface_distance(distance: f64) -> f64 { (distance - 0.25).max(0.0) }
+
+    fn sampotes(hit: &Hit, distance: f64) -> Self {
+        let mut delays = Vec::new();
+        for step in 0..4 {
+            let forward = 4.0 * f64::from(step + 1);
+            for angle in [-30.0_f64, 0.0, 30.0] {
+                let lateral = forward * angle.to_radians().tan();
+                if Self::surface_distance((forward - distance).hypot(lateral)) <= 5.0 {
+                    delays.push(0.3 * f64::from(step));
+                }
+            }
+        }
+        Self { hit: hit.clone(), delays }
+    }
+}
+
 pub(super) struct Schedule {
     pub slam_base: Option<SlamBase>,
+    pub slam_wave: Option<SlamWave>,
     pub route: String,
+    detonate_status: bool,
     label: String,
     combo: Option<String>,
     stance: Option<String>,
@@ -197,6 +241,7 @@ fn build(reference: &Value, weapon: &Value, route: Option<&str>, stance: Option<
     let mut selected_combo = None;
     let mut segments = Vec::new();
     let mut slam_base = None;
+    let mut slam_wave = None;
     let damage = &row["damage"];
     let label = match route {
         "combo" if heavy => {
@@ -274,6 +319,20 @@ fn build(reference: &Value, weapon: &Value, route: Option<&str>, stance: Option<
             hit.radial = true;
             hit.slam = true;
             hit.phase = 3;
+            if is_heavy && weapon["path"] == SAMPOTES {
+                let distance = distance.unwrap_or(0.0);
+                slam_wave = Some(SlamWave::sampotes(&hit, distance));
+                let height_ratio = if route == "slamContinuous" { 0.0 }
+                    else { height / nonzero(&row["fullSlamRadiusHeight"], 10.0) };
+                let height_scale = height_ratio.clamp(get(&row["slamRadiusClamps"][0], 0.0),
+                    get(&row["slamRadiusClamps"][1], 1.5));
+                let radius = num(&slam["radius"]) * height_scale;
+                let reach = SlamWave::surface_distance(distance);
+                hit.lands = reach <= radius;
+                if hit.lands && radius > 0.0 {
+                    hit.atten *= 1.0 - (1.0 - get(&slam["falloffMax"], 1.0)) * reach / radius;
+                }
+            }
             segments.push(Segment::new(wait, 0.0, Some(hit)));
             segments.push(Segment::new(0.0, recovery, None));
             if is_heavy { "heavy-slam" } else { "slam" }
@@ -319,6 +378,21 @@ fn build(reference: &Value, weapon: &Value, route: Option<&str>, stance: Option<
             explosion.heavy = true;
             explosion.combo_mult = true;
             explosion.consumes = true;
+            if let Some(damage) = glaive_damage(weapon, projectile, "projectileDirect") {
+                direct.component = Some((ReplayPart::GlaiveDirect, damage));
+            }
+            if let Some(mut damage) = glaive_damage(weapon, projectile, "heavyRecall") {
+                damage["source"] = json!("RadialDamage");
+                explosion.component = Some((ReplayPart::GlaiveRecall, damage.clone()));
+                let recall_total = num(&damage["total"]);
+                if recall_total > 0.0 {
+                    for amount in damage["types"].as_object_mut().unwrap().values_mut() {
+                        *amount = json!(num(amount) * blast / recall_total);
+                    }
+                    damage["total"] = json!(blast);
+                    bounce.component = Some((ReplayPart::GlaiveBounce, damage));
+                }
+            }
             segments.extend([
                 Segment { charge: true, ..Segment::new(charge, anim, None) },
                 Segment { flight: true, ..Segment::new(flight, 0.0, Some(direct)) },
@@ -329,8 +403,8 @@ fn build(reference: &Value, weapon: &Value, route: Option<&str>, stance: Option<
         }
     }.to_owned();
     Ok((!segments.is_empty()).then(|| Schedule {
-        route: route.into(), label, combo: selected_combo, stance: tree_path.map(str::to_owned),
-        notes, segments, slam_base, combo_spec: row["combo"].clone(), crit: num(&damage["crit"]), crit_mult: num(&damage["critMultiplier"]),
+        route: route.into(), detonate_status: weapon["path"] == "/Lotus/Weapons/Tenno/Melee/Scythe/TnChoirScythe/TnChoirScythe", label, combo: selected_combo, stance: tree_path.map(str::to_owned),
+        notes, segments, slam_base, slam_wave, combo_spec: row["combo"].clone(), crit: num(&damage["crit"]), crit_mult: num(&damage["critMultiplier"]),
     }))
 }
 
@@ -383,6 +457,9 @@ impl Schedule {
             return format!("攻击路线：重击连段（{} 击，1.0 攻速下 {seconds:.2} 秒一轮），逐次计算重击蓄力、连击倍率和消耗", hits.len());
         }
         if let Some(radial) = &self.slam_base {
+            if let Some(wave) = &self.slam_wave {
+                return format!("攻击路线：重击震地（{seconds:.2} 秒一轮），中心爆炸 ×{}，前方三列各四次爆炸，当前距离有 {} 段震波覆盖目标", radial.scale, wave.delays.len());
+            }
             if self.route == "slamContinuous" {
                 return format!("攻击路线：连续震地（最低跳跃高度、取消后摇，按 0.2 秒一次）；一次范围打击 ×{}（靶在最小范围中心），每击使用当时已恢复的连击并消耗；频率采用用户给定操作条件，不受攻击速度缩短", radial.scale);
             }
@@ -442,15 +519,25 @@ impl Schedule {
             }).collect() }
     }
 
+    pub fn component(&self, id: i64) -> Option<&(ReplayPart, Value)> {
+        self.segments.get(id as usize)?.hit.as_ref()?.component.as_ref()
+    }
+
     pub fn hit(&self, id: i64, types: &mut Types) -> HitSpec {
-        let h = self.segments[id as usize].hit.as_ref().unwrap();
+        let wave_id = self.segments.len() as i64;
+        let h = if id == wave_id { &self.slam_wave.as_ref().unwrap().hit }
+            else { self.segments[id as usize].hit.as_ref().unwrap() };
+        let followup = self.slam_wave.as_ref().filter(|_| id != wave_id)
+            .map(|w| (wave_id, w.delays.clone()));
         let pct = super::named(&h.pct).iter().map(|(name, v)| (types.id(name), *v)).collect();
         let target = h.damage_type.as_deref().filter(|t| !matches!(*t, "DT_PHYSICAL" | "DT_ANY")).map(|t| types.id(t));
         let extra_procs = rows(&h.procs).iter().filter_map(|v| super::weapon::proc_type(text(v)).map(|t| types.id(t))).collect();
-        HitSpec { atten: h.atten, slam: h.slam, combo_multiplier: h.combo_mult, pct, target,
-            crit_chance: h.crit.filter(|_| self.crit != 0.0).map(|v| v / self.crit),
-            crit_multiplier: h.crit_mult.filter(|_| self.crit_mult != 0.0).map(|v| v / self.crit_mult),
-            can_crit: h.can_crit, extra_procs, proc_atten: h.proc_atten, radial: h.radial, duplicate: None,
+        let native = h.component.is_some();
+        HitSpec { detonate_status: h.heavy && self.detonate_status, uses_component: native, lands: h.lands, radial_followup: followup, atten: if native { 1.0 } else { h.atten }, slam: h.slam, combo_multiplier: h.combo_mult, pct,
+            target: target.filter(|_| !native),
+            crit_chance: h.crit.filter(|_| !native && self.crit != 0.0).map(|v| v / self.crit),
+            crit_multiplier: h.crit_mult.filter(|_| !native && self.crit_mult != 0.0).map(|v| v / self.crit_mult),
+            can_crit: h.can_crit, extra_procs, proc_atten: if native { 1.0 } else { h.proc_atten }, radial: h.radial, duplicate: None,
             throw: h.throw, bounce: h.bounce, no_co: h.no_co }
     }
 
@@ -461,6 +548,43 @@ impl Schedule {
             "combo": round(event.combo, 3), "comboBefore": round(event.before, 6),
             "comboRegenerated": round(event.regenerated, 6), "heavyMultiplier": event.multiplier,
         })).collect();
-        json!({"route": self.route, "label": self.label, "combo": self.combo, "stance": self.stance, "events": events})
+        let mut payload = json!({"route": self.route, "label": self.label, "combo": self.combo, "stance": self.stance, "events": events});
+        if let Some(wave) = &self.slam_wave {
+            payload["shockwave"] = json!({"centerHit": self.segments.iter().filter_map(|s| s.hit.as_ref()).any(|h| h.lands),
+                "hitDelays": wave.delays.iter().map(|d| round(*d, 6)).collect::<Vec<_>>()});
+        }
+        payload
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sampotes_checks_each_stage_against_the_target_surface() {
+        let hit = Hit::new("slam", 0.0, &Value::Null);
+        for (distance, stages) in [(0.0, [3, 0, 0, 0]), (4.0, [3, 1, 0, 0]), (8.0, [3, 3, 1, 0]),
+            (12.0, [0, 1, 1, 1]), (16.0, [0, 0, 1, 1]), (21.25, [0, 0, 0, 1]), (21.251, [0; 4])] {
+            let wave = SlamWave::sampotes(&hit, distance);
+            let mut actual = [0; 4];
+            for delay in wave.delays { actual[(delay / 0.3).round() as usize] += 1; }
+            assert_eq!(actual, stages, "distance {distance}");
+        }
+    }
+
+    #[test]
+    fn glaive_components_require_the_same_projectile_and_attack_kind() {
+        let weapon = json!({"heavyAttack":{"components":[
+            {"source":"uncharged", "kind":"heavyRecall", "damage":{"types":{"DT_EXPLOSION":100}}},
+            {"source":"charged", "kind":"projectileDirect", "damage":{"types":{"DT_IMPACT":24},"forcedProcs":["PT_KNOCKBACK"]}},
+            {"source":"charged", "kind":"heavyRecall", "damage":{"types":{"DT_ELECTRICITY":1000}}}
+        ]}});
+        let charged = json!({"path":"charged"});
+        let direct = glaive_damage(&weapon, &charged, "projectileDirect").unwrap();
+        assert_eq!(direct["types"]["DT_IMPACT"], 24);
+        assert!(direct.get("forcedProcs").is_none());
+        assert_eq!(glaive_damage(&weapon, &charged, "heavyRecall").unwrap()["types"]["DT_ELECTRICITY"], 1000);
+        assert!(glaive_damage(&weapon, &Value::Null, "projectileDirect").is_none());
     }
 }

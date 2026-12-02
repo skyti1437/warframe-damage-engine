@@ -250,6 +250,27 @@ impl ProcPile {
         (ticks, schedule)
     }
 
+    /// Cash out whole shared ticks. The distribution changes only when a stack expires.
+    pub fn take_remaining_damage(&mut self, grouped: bool) -> f64 {
+        let Some(mut at) = self.next else { return 0.0; };
+        let mut ends: Vec<_> = self.events.iter().map(|event| event.end).collect();
+        ends.sort_by(f64::total_cmp);
+        let mut damage = 0.0;
+        for end in ends {
+            let ticks = remaining_ticks(at, end);
+            if ticks == 0.0 { continue; }
+            let rate = if grouped {
+                let groups: std::collections::BTreeSet<_> = self.events.iter()
+                    .filter(|event| event.end >= at - 1e-9).map(|event| event.group).collect();
+                groups.into_iter().map(|group| self.group_moments(at, group)[0]).sum()
+            } else { self.moments(at)[0] };
+            damage += rate * ticks;
+            at += ticks;
+        }
+        self.reset();
+        damage
+    }
+
     fn group_moments(&mut self, t: f64, group: usize) -> [f64; 4] {
         let cap = self.cap.unwrap_or(1);
         let mut dp = [[[0.0; 6]; 2]; 11];
@@ -650,7 +671,12 @@ pub struct DotInstance {
     pub per: f64,
     pub count: f64,
     pub end: f64,
+    pub next_tick: f64,
     pub dist: Option<Vec<f64>>,
+}
+
+pub fn remaining_ticks(next: f64, end: f64) -> f64 {
+    ((end - next + 1e-9).floor() + 1.0).max(0.0)
 }
 
 pub fn stack_alive(instance: &DotInstance) -> f64 {
@@ -883,12 +909,40 @@ impl KillAttribution {
 pub fn capped_stack_add_dists(dists: Vec<Vec<f64>>, absence: f64, count: f64, cap: i64) -> (bool, Vec<Vec<f64>>) {
     let mut arena: Vec<DotInstance> = dists
         .into_iter()
-        .map(|d| DotInstance { dtype: 0, per: 0.0, count: 0.0, end: 0.0, dist: Some(d) })
+        .map(|d| DotInstance { dtype: 0, per: 0.0, count: 0.0, end: 0.0, next_tick: 0.0, dist: Some(d) })
         .collect();
-    arena.push(DotInstance { dtype: 0, per: 0.0, count: 0.0, end: 0.0, dist: None });
+    arena.push(DotInstance { dtype: 0, per: 0.0, count: 0.0, end: 0.0, next_tick: 0.0, dist: None });
     let instance = arena.len() - 1;
     let mut items: Vec<usize> = (0..instance).collect();
     let added = capped_stack_add(&mut items, &mut arena, absence, count, instance, cap);
     let live = if added { items } else { (0..instance).collect() };
     (added, live.into_iter().map(|i| arena[i].dist.clone().unwrap()).collect())
+}
+
+#[cfg(test)]
+mod detonation_tests {
+    use super::*;
+
+    #[test]
+    fn cashout_sums_the_same_live_ticks_as_the_status_clock() {
+        let kernel = Rc::new(PileKernel::new(&[PileOutcome { probability: 1.0, count: 2,
+            seed: 4.0, accumulator: 0.5, landing: 0.75, weak: false }]));
+        for cap in [None, Some(10)] {
+            for grouped in [false, true] {
+                let mut pile = ProcPile::new(cap);
+                pile.add_group(0.25, 2.0, kernel.clone(), None, None, 0);
+                pile.add_group(0.25, 4.0, kernel.clone(), None, None, 1);
+                let mut replay = pile.clone();
+                let mut expected = 0.0;
+                while let Some(at) = replay.next {
+                    expected += if grouped {
+                        replay.grouped_tick(at, replay.token).0.iter().map(|tick| tick.damage).sum::<f64>()
+                    } else { replay.tick(at, replay.token).unwrap().damage };
+                }
+                assert!(expected > 0.0);
+                assert!((pile.take_remaining_damage(grouped) - expected).abs() < 1e-9);
+                assert_eq!(pile.take_remaining_damage(grouped), 0.0);
+            }
+        }
+    }
 }

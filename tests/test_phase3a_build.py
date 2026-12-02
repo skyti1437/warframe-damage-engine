@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tests.test_phase2b_simulate import standalone_slam_response
+from tests.test_phase2b_simulate import glaive_component_response, standalone_slam_response
 from tests.test_phase2a_server import (
     CONTENT_TYPE, GOLDEN, HOST, ROOT, SERVER, free_port, ready_server,
 )
@@ -153,7 +153,7 @@ class Phase3aBuildTests(unittest.TestCase):
             with self.subTest(case=case["id"]):
                 self.assertEqual(result["status"], 200, result["response"])
                 expected = json.loads(json.dumps(app.build_weapon_route(case["body"]), allow_nan=False))
-                self.assert_same(expected, result["response"])
+                self.assert_same(glaive_component_response(case["id"], expected), result["response"])
                 if case["id"].endswith("all-slots"):
                     self.assertEqual(len(result["response"]["build"]["mods"]), 8)
                 if case["id"] == "incarnon-tie-prefers-current":

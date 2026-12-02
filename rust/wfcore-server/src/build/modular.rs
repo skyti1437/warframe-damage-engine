@@ -162,18 +162,3 @@ fn zaw(base: &Value, parts: &IndexSet<&str>, rules: &Value) -> SimResult<Value> 
     }]);
     Ok(weapon)
 }
-
-pub(super) fn innate(body: &super::Map<String, Value>, weapon: &Value) -> SimResult<Value> {
-    let candidates = rows(&weapon["innateElementCandidates"]);
-    let element = body.get("innateElement").or_else(|| body.get("progenitorElement")).unwrap_or(&Value::Null);
-    let absent = element.is_null() || element == "";
-    if candidates.is_empty() {
-        if absent { return Ok(Value::Null); }
-        return Err("innateElement requires a weapon with exported candidates".into());
-    }
-    let element = if absent { candidates.iter().find(|value| *value == "DT_FIRE").unwrap_or(&candidates[0]) } else { element };
-    if !candidates.contains(element) { return Err("innateElement must be one of the selected weapon candidates".into()); }
-    let value = body.get("innateElementValue").or_else(|| body.get("progenitorBonus")).map_or(Some(0.60), Value::as_f64)
-        .filter(|n| (0.25..=0.60).contains(n)).ok_or("innateElementValue must be between 0.25 and 0.60")?;
-    Ok(json!({"damageType":element, "value":value, "percent":value * 100.0}))
-}

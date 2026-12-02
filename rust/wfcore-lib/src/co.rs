@@ -245,6 +245,8 @@ pub struct CoSpec {
     pub co_fraction: f64,
     pub melee: bool,
     pub melee_damage_effects: Vec<(u8, f64)>,
+    /// 按独立乘区结算震波；冻结 Python 配置沿用发布版的基伤乘区。
+    pub independent_slam_damage: bool,
     pub slam_effects: Vec<(u8, f64)>,
     pub base: Dict,
     pub base_total: f64,
@@ -300,7 +302,9 @@ pub fn co_damage(spec: &CoSpec, co: &[(u8, f64)], el: &Elements) -> CoDamage {
     if spec.melee {
         let pre_melee = damage_scale;
         damage_scale = pmax(0.0, combine(damage_scale, &[&spec.melee_damage_effects], Some(damage_scale)));
-        if !spec.slam_effects.is_empty() && damage_scale != 0.0 {
+        if spec.independent_slam_damage {
+            slam_damage_ratio = pmax(0.0, combine(1.0, &[&spec.slam_effects], None));
+        } else if !spec.slam_effects.is_empty() && damage_scale != 0.0 {
             slam_damage_ratio =
                 pmax(0.0, combine(pre_melee, &[&spec.melee_damage_effects, &spec.slam_effects], Some(pre_melee))) / damage_scale;
         }

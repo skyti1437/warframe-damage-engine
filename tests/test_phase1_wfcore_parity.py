@@ -182,7 +182,8 @@ class Phase1ParityTests(unittest.TestCase):
             digest.update(name.encode())
             digest.update(b"\0")
             digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
-        self.assertEqual(digest.hexdigest(), self.candidate.SOURCE_SHA256)
+        self.assertEqual(digest.hexdigest(), self.candidate.SOURCE_SHA256,
+                         "请用当前源码运行 tools/build_rust_workspace.py --py-only")
 
         for name in sorted(public - {"SOURCE_SHA256"}):
             with self.subTest(symbol=name):

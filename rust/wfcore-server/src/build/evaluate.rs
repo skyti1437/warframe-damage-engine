@@ -238,7 +238,7 @@ impl Evaluator<'_> {
         let (fields, heavy, count) = self.panel_fields(req, effects, skipped, count)?;
         let mut types = Types::new();
         let core = weapon::core(&fields, &mut types, self.target.faction, self.target.bracket);
-        let wire = panel_wire(&fields, &core, &types);
+        let wire = panel_wire(&fields, &core, &types, req.weapon);
         Ok(Panel { fields, heavy, wire, count })
     }
 
@@ -315,7 +315,7 @@ impl Evaluator<'_> {
             Metric::Panel(key) => {
                 let mut types = Types::new();
                 let core = weapon::core(&fields, &mut types, self.target.faction, self.target.bracket);
-                let wire = panel_wire(&fields, &core, &types);
+                let wire = panel_wire(&fields, &core, &types, req.weapon);
                 let projectiles = super::projectiles::preview(&weapon, req, &effects, &skipped, count)?;
                 num(&super::projectiles::metrics(&wire, &heavy, &projectiles)[key])
             }
@@ -423,8 +423,8 @@ pub(super) fn metrics(panel: &Value, heavy: &Value) -> Value {
         "heavyDamage": heavy, "heavyAttackDps": heavy})
 }
 
-pub(super) fn panel_wire(fields: &ModdedFields, core: &tables::Core, types: &Types) -> Value {
-    let mut wire = damage::panel(fields, core, types);
+pub(super) fn panel_wire(fields: &ModdedFields, core: &tables::Core, types: &Types, weapon: &Value) -> Value {
+    let mut wire = damage::panel(fields, core, types, super::rows(&weapon["innateElementCandidates"]));
     let damage = core.total_damage();
     let crit = tables::effective_hit_multiplier(core.crit_chance, core.crit_multiplier,
         core.noncrit_damage_multiplier, 1.0, core.double_crit_chance);

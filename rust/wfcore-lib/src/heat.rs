@@ -397,14 +397,25 @@ impl HeatChains {
         }
     }
 
-    pub fn expire(&mut self, t: f64) {
+    pub fn take_remaining_damage(&mut self, t: f64, next: f64, accumulator: f64) -> f64 {
+        let damage = self.entries.iter().map(|e| {
+            crate::proc::remaining_ticks(next, e.end) * (e.seeds + e.weight * accumulator) * self.g
+        }).sum();
+        self.expire_at(t, true);
+        damage
+    }
+
+    pub fn expire(&mut self, t: f64) { self.expire_at(t, false); }
+
+    fn expire_at(&mut self, t: f64, detonate: bool) {
         loop {
             let end = match self.entries.peek() {
-                Some(e) if e.end < t - 1e-9 => e.end,
+                Some(e) if detonate || e.end < t - 1e-9 => e.end.min(t),
                 _ => break,
             };
             self.advance(end);
-            let e = self.entries.pop().unwrap();
+            let mut e = self.entries.pop().unwrap();
+            e.end = end;
             let g = self.g;
             self.weight -= e.weight;
             self.stacks -= e.stacks;

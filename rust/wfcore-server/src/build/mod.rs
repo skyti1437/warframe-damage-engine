@@ -65,9 +65,8 @@ fn solve(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, m
             resolved["heavyAttack"]["components"] = json!(components);
         }
     }
-    let innate = modular::innate(&body, &resolved)?;
+    super::request::apply_innate(&body, &mut resolved)?;
     body.remove("innateElement");
-    if !innate.is_null() { resolved["innateElements"] = json!([innate]); }
     let mut external = body.remove("externalBuffs").unwrap_or(Value::Null);
     if resolved["path"] == super::request::RECONIFEX {
         if let Some(selected) = external.as_array_mut().filter(|rows| rows.len() <= 40) {

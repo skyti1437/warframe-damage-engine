@@ -210,6 +210,8 @@ fn co_spec_from(types: &mut Types, spec: &Bound<'_, PyAny>) -> PyResult<co::CoSp
         co_fraction: f(spec, "co_fraction")?,
         melee,
         melee_damage_effects: effect_ops(&spec.getattr("melee_damage_effects")?)?,
+        // 动态异况重算与 Python ModsPrep 使用同一震地乘区。
+        independent_slam_damage: false,
         slam_effects: effect_ops(&spec.getattr("slam_effects")?)?,
         base,
         base_total: f(spec, "base_total")?,
@@ -503,6 +505,7 @@ impl<'py> PythonProvider<'py> {
             extra.push(types.id(&d?.extract::<String>()?));
         }
         Ok(HitSpec {
+            detonate_status: false, uses_component: false, lands: true, radial_followup: None,
             atten: t.get_item(0)?.extract()?,
             slam: t.get_item(1)?.extract()?,
             combo_multiplier: t.get_item(2)?.extract()?,

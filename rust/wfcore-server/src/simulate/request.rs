@@ -199,6 +199,23 @@ pub(super) fn polarity(value: &Value) -> Value {
     }
 }
 
+pub(super) fn apply_innate(body: &Map<String, Value>, weapon: &mut Value) -> SimResult<Value> {
+    let candidates = rows(&weapon["innateElementCandidates"]);
+    let element = body.get("innateElement").or_else(|| body.get("progenitorElement")).unwrap_or(&Value::Null);
+    let absent = element.is_null() || element == "";
+    if candidates.is_empty() {
+        if absent { return Ok(Value::Null); }
+        return Err("innateElement requires a weapon with exported candidates".into());
+    }
+    let element = if absent { candidates.iter().find(|value| *value == "DT_FIRE").unwrap_or(&candidates[0]) } else { element };
+    if !candidates.contains(element) { return Err("innateElement must be one of the selected weapon candidates".into()); }
+    let value = body.get("innateElementValue").or_else(|| body.get("progenitorBonus")).map_or(Some(0.60), Value::as_f64)
+        .filter(|n| (0.25..=0.60).contains(n)).ok_or("innateElementValue must be between 0.25 and 0.60")?;
+    let selection = json!({"damageType":element, "value":value, "percent":value * 100.0});
+    weapon["innateElements"] = json!([selection]);
+    Ok(selection)
+}
+
 impl<'a> Request<'a> {
     pub fn parse_weapon(data: &'a EngineData, catalog: &'a SimCatalog, body: &'a Map<String, Value>,
         weapon: &'a Value) -> SimResult<Self> {
@@ -260,8 +277,8 @@ impl<'a> Request<'a> {
                 "meleeRoute", "meleeStance", "meleeCombo", "meleeTargetDistance", "selfShieldBreakForced",
                 "selfShieldBreakAt", "selfShieldBreakInterval", "selfOverguardBreakAt", "selfOverguardBreakInterval",
                 "selfShieldHitAt", "selfShieldHitInterval", "equipFromPrimaryAt", "equipFromPrimaryInterval",
-                "abilityUseAt", "abilityUseInterval", "energySpent", "energySpendPerSecond", "abilityUses"], "combatState")?;
-            for key in ["channeling", "overshields", "aimGliding", "sliding", "infiniteAmmo", "selfShieldBreakForced"] {
+                "perfectCharge", "abilityUseAt", "abilityUseInterval", "energySpent", "energySpendPerSecond", "abilityUses"], "combatState")?;
+            for key in ["perfectCharge", "channeling", "overshields", "aimGliding", "sliding", "infiniteAmmo", "selfShieldBreakForced"] {
                 boolean(state.get(key), &format!("combatState.{key}"))?;
             }
             for key in ["frameArmor", "frameShield", "sprintMultiplier", "energyPool", "energySpent", "energySpendPerSecond",
@@ -348,7 +365,7 @@ impl<'a> Request<'a> {
             }
         }
         let supplied = |key| !get(key).is_null() && get(key).as_array().is_none_or(|v| !v.is_empty());
-        if supplied("kitgunParts") || (!reconifex && supplied("externalBuffs")) || !get("innateElement").is_null() {
+        if supplied("kitgunParts") || (!reconifex && supplied("externalBuffs")) {
             return Err("当前模拟范围未支持此配装".into());
         }
         Ok(Self { body, melee, stance_polarity, weapon, mode, exported_mode_panel: false, target, damage_model, enhancements, enhancement_notes, level, steel,

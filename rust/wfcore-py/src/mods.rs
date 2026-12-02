@@ -168,6 +168,9 @@ impl ModsPrep {
                 speed_falloff: get(config, "speedFalloff")?.extract()?,
                 falloff: get(config, "falloff")?.extract()?,
                 distance: get_opt_f(config, "distance")?,
+                // Python 发布版的 ModsPrep 将震地加成计入基伤乘区。
+                independent_slam_damage: false,
+                charged_fire_iterations: None,
                 innate_multishot: get(config, "innateMultishot")?.extract()?,
                 native_ignore_fire_iterations: get(config, "nativeIgnoreFireIterations")?.extract()?,
                 per_pellet_proc: get(config, "perPelletProc")?.extract()?,

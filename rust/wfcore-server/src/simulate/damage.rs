@@ -15,7 +15,7 @@ fn num_json(number: Num) -> Value {
     match number { Num::I(value) => json!(value), Num::F(value) => json!(value) }
 }
 
-pub(super) fn panel(fields: &ModdedFields, core: &Core, types: &Types) -> Value {
+pub(super) fn panel(fields: &ModdedFields, core: &Core, types: &Types, innate_candidates: &[Value]) -> Value {
     let mut out = Map::new();
     macro_rules! fields {
         ($($name:ident),+ $(,)?) => { $(out.insert(stringify!($name).to_owned(), json!(fields.$name));)+ }
@@ -64,12 +64,12 @@ pub(super) fn panel(fields: &ModdedFields, core: &Core, types: &Types) -> Value 
     out.extend(json!({
         "ignore_headshot_bonus": core.ignore_headshot_bonus, "radial_victim_crit": false,
         "delayed_radial_hit_event": false, "heavy_damage": null, "heavy_components": [],
-        "spread_min_deg": null, "spread_max_deg": null, "innate_element_candidates": [],
+        "spread_min_deg": null, "spread_max_deg": null, "innate_element_candidates": innate_candidates,
         "totalDamage": damage * core.multishot.max(1.0),
         "perProjectileDamage": damage, "averageHit": average * core.multishot.max(1.0),
         "burstDps": burst * panel_crit, "sustainedDps": sustained * panel_crit,
         "damageTypes": types_json(types, &core.damage_types), "innateDamageTypes": out["innate_damage_types"],
-        "innateElementCandidates": [], "critChance": out["crit_chance"], "critMultiplier": core.crit_multiplier,
+        "innateElementCandidates": innate_candidates, "critChance": out["crit_chance"], "critMultiplier": core.crit_multiplier,
         "statusChance": core.status_chance, "fireRate": out["fire_rate"], "reloadTime": out["reload_time"],
         "falloffMultiplier": core.falloff_multiplier, "hitProbability": fields.hit_probability,
         "noncritDamageMultiplier": core.noncrit_damage_multiplier, "doubleCritChance": core.double_crit_chance,

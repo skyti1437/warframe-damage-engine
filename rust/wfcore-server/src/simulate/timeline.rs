@@ -41,7 +41,10 @@ impl Packet {
     }
 }
 
-type ViewKey = (usize, bool, bool, bool, u64, u64, Vec<u64>);
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum AttackVariant { Ordinary, Melee(i64), ChargedVolley(u64) }
+
+type ViewKey = (usize, AttackVariant, bool, bool, bool, u64, u64, Vec<u64>);
 type ViewIds = (ObjectId, Option<ObjectId>);
 
 #[derive(Default)]
@@ -74,8 +77,8 @@ struct Provider<'a> {
 }
 
 impl Provider<'_> {
-    fn view(&self, index: usize, last_round: bool, stacks: &[f64], heavy: bool, no_co: bool, live: f64, onos_hits: f64) -> SimResult<ViewIds> {
-        let key = (index, last_round, heavy, no_co, live.to_bits(), onos_hits.to_bits(),
+    fn view(&self, index: usize, variant: AttackVariant, last_round: bool, stacks: &[f64], heavy: bool, no_co: bool, live: f64, onos_hits: f64) -> SimResult<ViewIds> {
+        let key = (index, variant, last_round, heavy, no_co, live.to_bits(), onos_hits.to_bits(),
             stacks.iter().map(|v| v.to_bits()).collect());
         let mut views = self.views.borrow_mut();
         if let Some(&hit) = views.index.get(&key) { return Ok(hit); }
@@ -107,7 +110,20 @@ impl Provider<'_> {
         }
         let profile = self.weapon.profile(index);
         let mode = &self.weapon.modes[index];
-        let fields = if let Some(radial) = self.schedule.and_then(|schedule| schedule.slam_base.as_ref()) {
+        let component = match variant {
+            AttackVariant::Melee(id) => self.schedule.and_then(|s| s.component(id)),
+            _ => None,
+        };
+        let fields = if let AttackVariant::ChargedVolley(rounds) = variant {
+            self.weapon.charged_volley(index, rounds, &effects, count)?
+        } else if let Some((kind, damage)) = component {
+            let prep = self.weapon.prepare_replay_part(index, *kind, || {
+                let mut projected = mode.clone();
+                projected["damage"] = damage.clone();
+                projected
+            })?;
+            self.weapon.reduce_prepared(index, &prep, &effects, count, heavy, &[])
+        } else if let Some(radial) = self.schedule.and_then(|schedule| schedule.slam_base.as_ref()) {
             let prep = self.weapon.prepare_replay_part(index, ReplayPart::Slam, || {
                 let mut slam = mode.clone();
                 let base = named(&mode["damage"]["types"]);
@@ -161,8 +177,11 @@ impl Provider<'_> {
                 if num(&part["armingDistance"]) > self.weapon.req.scenario.distance.unwrap_or(f64::INFINITY) {
                     continue;
                 }
-                let part = self.part(index, mode, &effects, part, ReplayPart::Radial(ordinal), count)?;
-                radials.push(views.push(part));
+                let mut radial = self.part(index, mode, &effects, part, ReplayPart::Radial(ordinal), count)?;
+                if profile["chargeVolley"].is_object() && part["takes_multishot"] == true {
+                    radial.fields.multishot = packet.fields.multishot;
+                }
+                radials.push(views.push(radial));
             }
         }
         if let Some(part) = profile.get("lingering").filter(|v| packet.stug.is_none() && v.is_object()) {
@@ -174,6 +193,19 @@ impl Provider<'_> {
         if self.weapon.is_incarnon(index) && radials.is_empty()
             && matches!(text(&cycle["referenceId"]), "burston_incarnon" | "burston_prime_incarnon") {
             radials.push(views.push(self.part(index, mode, &effects, &cycle["radial"], ReplayPart::Terminal, count)?));
+        }
+        if heavy && self.schedule.is_some_and(|s| s.slam_wave.is_some()) {
+            let prep = self.weapon.prepare_replay_part(index, ReplayPart::SlamWave, || {
+                let mut wave = mode.clone();
+                wave["damage"] = json!({"types":{"DT_EXPLOSION":600.0}, "source":"RadialDamage",
+                    "critChance":0.30, "critMultiplier":3.0, "procChance":0.28});
+                wave
+            })?;
+            let fields = self.weapon.reduce_prepared(index, &prep, &effects, count, heavy, &[]);
+            let mut wave = Packet::new(fields);
+            wave.radial = true;
+            wave.delayed_event = true;
+            radials.push(views.push(wave));
         }
         let radial = radials.first().copied();
         if let Some(id) = radial { views.packets[id].additional.extend(radials.into_iter().skip(1)); }
@@ -351,11 +383,13 @@ impl ReplayProvider for Provider<'_> {
         let mut heavy = false;
         let mut no_co = false;
         let mut hits = 0.0;
+        let mut rounds = 1.0;
         for (key, value) in input.stacks {
             match (key, value) {
                 (StackKey::Object(id), StackValue::Float(value)) => {
                     if let Some(slot) = stacks.get_mut(id) { *slot = value; }
                 }
+                (StackKey::Named("__chargeVolleyRounds"), StackValue::Float(v)) => rounds = v,
                 (StackKey::Named("__heavy"), StackValue::Flag(v)) => heavy = v,
                 (StackKey::Named("__noCO"), StackValue::Flag(v)) => no_co = v,
                 (StackKey::Named("__onosPower"), StackValue::Flag(true)) if input.form != "base" && self.onos_cost.is_some() => index = 2,
@@ -364,7 +398,9 @@ impl ReplayProvider for Provider<'_> {
             }
         }
         let hits = if index == 2 { hits } else { 0.0 };
-        self.view(index, input.last_round, &stacks, heavy, no_co, input.live_types.unwrap_or(0.0), hits)
+        let variant = if let Some(id) = input.melee_component { AttackVariant::Melee(id) }
+            else if rounds > 1.0 { AttackVariant::ChargedVolley(rounds as u64) } else { AttackVariant::Ordinary };
+        self.view(index, variant, input.last_round, &stacks, heavy, no_co, input.live_types.unwrap_or(0.0), hits)
             .map_err(ReplayError::Unsupported)
     }
 
@@ -413,6 +449,7 @@ impl ReplayProvider for Provider<'_> {
         stats.persist_after_kill = packet.persist_after_kill;
         stats.impact_delay = packet.impact_delay;
         stats.charge_before_fire = packet.charge_before_fire;
+        stats.charge_volley = !packet.radial && self.weapon.profile(packet.mode)["chargeVolley"]["policy"] == "full-magazine";
         stats.native_fire_cooldown = packet.native_cooldown;
         stats.contact_shiver = packet.contact_shiver;
         stats.contact_shiver_scale = packet.shiver_scale;
@@ -596,7 +633,11 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
         ignore_selected: arcane_status::ignore_selected(weapon.path, req.mode) });
     let zero_duration = fields.proc_duration_multiplier <= 0.0
         || fields.proc_duration_types.iter().any(|(_, scale)| *scale <= 0.0);
-    let exact_co_count = schedule.is_none() && zero_duration;
+    let has_co = |e: &Effect| matches!(e.upgrade.as_str(),
+        "WEAPON_DAMAGE_IF_VICTIM_PROC_ACTIVE" | "WEAPON_CRIT_CHANCE_IF_VICTIM_PROC_ACTIVE");
+    let innate_co = weapon.innate_effects(req.mode).iter().any(has_co)
+        || (cycle.is_some() && weapon.innate_effects(0).iter().any(has_co));
+    let exact_co_count = schedule.is_none() && (zero_duration || innate_co);
     let onos = &profile["onosCharge"];
     let onos_cost = onos["powerCost"].as_f64();
     let onos_crit_per_hit = evolution.onos_crit_per_hit;
@@ -605,10 +646,10 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
         initial_magnetic_stacks: defenses.magnetic as usize,
         beam_ramps: [calibrated_beam(weapon, 0), calibrated_beam(weapon, req.mode)],
         pellet_spool: pellet_spool(weapon, req.mode), views: RefCell::new(Views::default()) };
-    let (initial, _) = provider.view(if schedule.is_some() { 0 } else { req.mode }, false, &initial_stacks, false, false, 0.0, 0.0)?;
+    let (initial, _) = provider.view(if schedule.is_some() { 0 } else { req.mode }, AttackVariant::Ordinary, false, &initial_stacks, false, false, 0.0, 0.0)?;
     let buzlok_primary = weapon.path == super::request::BUZLOK && req.mode == 0;
     let beacon = if buzlok_primary && req.scenario.beacon_guided {
-        let (object, _) = provider.view(1, false, &initial_stacks, false, false, 0.0, 0.0)?;
+        let (object, _) = provider.view(1, AttackVariant::Ordinary, false, &initial_stacks, false, false, 0.0, 0.0)?;
         Some(replay::BeaconSpec {
             object, duration: 20.0, crit_bonus: 0.50, travel: req.scenario.distance.unwrap_or(0.0) / 200.0,
         })
@@ -616,11 +657,8 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
     let zenistar_disc = provider.zenistar_disc(req)?;
     let tier_keys: Vec<_> = effects.tier_terms.iter().enumerate()
         .map(|(i, (key, cap, _))| (effects.sources.len() + i, key.clone(), *cap)).collect();
-    let has_co = |e: &Effect| matches!(e.upgrade.as_str(),
-        "WEAPON_DAMAGE_IF_VICTIM_PROC_ACTIVE" | "WEAPON_CRIT_CHANCE_IF_VICTIM_PROC_ACTIVE");
-    let live_types_enabled = effects.static_terms.iter().chain(effects.sources.iter().flat_map(|s| &s.effects)).any(has_co)
-        || (exact_co_count && (weapon.innate_effects(req.mode).iter().any(has_co)
-            || (cycle.is_some() && weapon.innate_effects(0).iter().any(has_co))));
+    let live_types_enabled = innate_co
+        || effects.static_terms.iter().chain(effects.sources.iter().flat_map(|s| &s.effects)).any(has_co);
     let melee_rate = schedule.map(|_| provider.views.borrow().packets[initial].fields.fire_rate.f());
     let battery = &profile["battery"];
     let shell = profile;
@@ -850,7 +888,11 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
             "dotByType": named(details.dot_by_type), "procCounts": named(details.proc_counts), "hitProbability": fields.hit_probability,
             "totalWindowDamage": total, "killsInWindow": score, "targetTotalEhp": ehp, "points": points, "stacks": stacks,
             "triggerSeries": series, "fieldDuration": null, "sniperCombo": null, "melee": schedule.map(|s| s.payload(&details.melee_events)), "manualDetonation": null,
-            "chargeVolley": null, "delayedAttackEvents": details.delayed_attacks, "projectileEvents": projectile_events,
+            "chargeVolley": (profile["chargeVolley"].is_object() || (cycle.is_some() && base_profile["chargeVolley"].is_object()))
+                .then(|| json!({"policy":"full-magazine","events":details.volley_events.iter().map(|event| json!({
+                    "time":replay::round_decimal(event.time,6),"loadedRounds":event.rounds,"chargeSeconds":event.charge,
+                    "projectiles":event.projectiles,"perProjectileDamageScale":event.rounds,"ammoCost":event.cost})).collect::<Vec<_>>()})),
+            "delayedAttackEvents": details.delayed_attacks, "projectileEvents": projectile_events,
             "projectileLifecycle": projectile_lifecycle, "onosSequence": onos_cost.filter(|_| req.mode == 1).map(|cost| json!({
                 "alignmentShots": onos["alignmentShots"], "powerCost": cost,
                 "events": details.onos_events.iter().map(|&(time, power, factor, spent, ammo)|

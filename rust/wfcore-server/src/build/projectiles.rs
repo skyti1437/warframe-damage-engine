@@ -64,7 +64,7 @@ pub(super) fn preview(weapon: &Weapon<'_>, req: &Request<'_>, effects: &[Effect]
             }
             let mut types = Types::new();
             let core = weapon::core(&fields, &mut types, "", 1.0);
-            let panel = panel_wire(&fields, &core, &types);
+            let panel = panel_wire(&fields, &core, &types, req.weapon);
             let total = num(&panel["totalDamage"]);
             let average = num(&panel["averageHit"]);
             let copies = fields.multishot;

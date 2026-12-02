@@ -294,6 +294,8 @@ pub struct ModsPrep {
     pub falloff: Option<(f64, f64, f64)>,
     pub distance: Option<f64>,
     pub innate_multishot: f64,
+    pub independent_slam_damage: bool,
+    pub charged_fire_iterations: Option<f64>,
     pub native_ignore_fire_iterations: bool,
     pub per_pellet_proc: f64,
     pub incarnon_form: bool,
@@ -800,10 +802,11 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
     } else {
         0.0
     };
+    let iterations = prep.charged_fire_iterations.unwrap_or(prep.innate_multishot);
     let mut multishot = if prep.native_ignore_fire_iterations || !ap.empty(b!("RUNTIME_LOCK_MULTISHOT")) {
-        prep.innate_multishot
+        iterations
     } else {
-        pmax(0.0, combine(prep.innate_multishot, &[&ap.ops(b!("WEAPON_FIRE_ITERATIONS"))]))
+        pmax(0.0, combine(iterations, &[&ap.ops(b!("WEAPON_FIRE_ITERATIONS"))]))
     };
     let continuous = prep.continuous;
     let mut pool_cost = 0.0;
@@ -961,6 +964,7 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
         co_fraction,
         melee: prep.melee,
         melee_damage_effects: melee_ops,
+        independent_slam_damage: prep.independent_slam_damage,
         slam_effects: slam_idx.iter().map(|&i| (rows[i].op, rows[i].value)).collect(),
         base: Dict(base.clone()),
         base_total,

@@ -85,6 +85,7 @@ pub type SourceStacks = Vec<(StackKey, StackValue)>;
 
 /// 已结算的来源叠层和当前射击状态，供调用方提供属性视图。
 pub struct ResolveInput {
+    pub melee_component: Option<i64>,
     pub form: &'static str,
     pub stacks: SourceStacks,
     pub live_types: Option<f64>,
@@ -435,6 +436,7 @@ enum Kind {
     ReloadShell(f64, f64),
     Transform(u8),
     DelayedRadial(usize, f64),
+    SlamWave(usize),
     NoxPayload(usize,f64),
     QuantaPrimary(f64),
     ZymosCarrier(usize, f64),
@@ -800,6 +802,7 @@ struct Replay<'a> {
     lane_stratum: f64,
     volley_rounds: f64,
     volley_shot_resume: Option<f64>,
+    volley_events: Vec<VolleyEvent>,
     melee: Option<MeleeSpec>,
     melee_count: f64,
     melee_heavy_multiplier: f64,
@@ -816,6 +819,7 @@ struct Replay<'a> {
     heavy_flag: bool,
     // 战刃爆炸使用 `__noCO` 解析禁用异况超量时的属性。
     no_co_flag: bool,
+    melee_component: Option<i64>,
     // 正在结算重击事件，用于尖幡的击杀触发。
     melee_heavy_now: bool,
     affinity_per_kill: f64,
@@ -835,6 +839,7 @@ struct Replay<'a> {
     native_radial_groups: bool,
     magnetic_arrivals: Vec<MagneticArrival>,
     dots: Vec<DotInstance>,
+    live_dots_start: usize,
     dot_modes: Vec<u8>,
     dot_sources: Vec<usize>,
     proc_source: Option<usize>,
@@ -844,6 +849,7 @@ struct Replay<'a> {
     blasts: Vec<Blast>,
     blast_procs: VecDeque<usize>,
     heat_acc: f64,
+    heat_next_tick: f64,
     heat_token: i64,
     heat_chains: HeatChains,
     heat_sources: [HeatChains; 2],
@@ -1555,6 +1561,7 @@ impl Replay<'_> {
             stacks.push(hits.to_bits());
             stacks.push(beam.to_bits());
         }
+        if let Some(id) = self.melee_component { stacks.extend([u64::MAX - 3, id as u64]); }
         let mut sorted: Vec<(String, u64)> = extra.iter().map(|(n, v, _)| (n.clone(), v.to_bits())).collect();
         if self.heavy_flag {
             sorted.push(("__heavy".to_string(), 1));
@@ -1625,7 +1632,7 @@ impl Replay<'_> {
         let started = std::time::Instant::now();
         let (active, radial) = self.provider.resolve(ResolveInput {
             form: form_name(self.form), stacks, live_types: self.live_types_enabled.then_some(live_types),
-            last_round: self.last_round,
+            last_round: self.last_round, melee_component: self.melee_component,
         })?;
         let resolved = std::time::Instant::now();
         crate::counters::add(crate::counters::RESOLVE, (resolved - started).as_nanos() as u64);
@@ -1945,6 +1952,7 @@ impl Replay<'_> {
                 v.drop_private();
             }
         }
+        if !hit.lands { v.multishot = 0.0; }
         v.core.multishot = v.multishot;
         self.stats.push(v);
         let i = self.stats.len() - 1;
@@ -2227,6 +2235,46 @@ impl Replay<'_> {
         self.settle_damage(vector,t,source,weak_kill,cv2,extra,damage_event,weapon_source,false)
     }
 
+    fn apply_lifted(&mut self, part: usize, t: f64) {
+        if self.pools[0] > 0.0 { return; }
+        let duration = self.stats[part].core.proc_duration_multiplier.max(0.0);
+        let kind = self.types.id("PT_LIFTED");
+        if !self.compact_score { *self.proc_counts.entry(kind).or_insert(0.0) += 1.0; }
+        if duration > 0.0 { self.presence.entry(kind).or_default().add(t + duration, 0.0); }
+    }
+
+    fn detonate_status(&mut self, t: f64) -> ReplayResult<()> {
+        let mut amounts = FxIndexMap::default();
+        for (index, dot) in self.dots.iter_mut().enumerate().skip(self.live_dots_start) {
+            if !matches!(dot.dtype, SLASH | tables::POISON) { continue; }
+            let damage = crate::proc::remaining_ticks(dot.next_tick, dot.end) * dot.count * stack_alive(dot) * dot.per;
+            let kind = if dot.dtype == SLASH { CINEMATIC } else { dot.dtype };
+            *amounts.entry(kind).or_insert(0.0) += damage;
+            dot.count = 0.0;
+            self.tick_chains.remove(&index);
+        }
+        self.live_dots_start = self.dots.len();
+        for kind in [ELECTRICITY, GAS] {
+            if let Some(pile) = self.proc_piles.get_mut(&kind) {
+                amounts.insert(kind, pile.take_remaining_damage(self.native_radial_groups));
+            }
+        }
+        if self.heat_chains.active() {
+            amounts.insert(FIRE, self.heat_chains.take_remaining_damage(t, self.heat_next_tick, self.heat_acc));
+            self.heat_token += 1;
+            self.heat_proc_source = None;
+        }
+        for kind in [FIRE, GAS, ELECTRICITY, SLASH, tables::POISON] {
+            self.states.shift_remove(&kind);
+            self.presence.shift_remove(&kind);
+        }
+        let vector: Vector = amounts.into_iter().filter(|(_, value)| *value > 0.0).collect();
+        if !vector.is_empty() {
+            self.take(&vector, t, DOT, WeakKill::Flag(false), 0.0, false)?;
+        }
+        Ok(())
+    }
+
     fn settle_damage(&mut self, vector: &Vector, t: f64, source: usize, weak_kill: WeakKill, cv2: f64, extra: bool, damage_event: Option<(f64,f64)>, weapon_source: bool, magnetic_packet: bool) -> ReplayResult<bool> {
         let _timer = crate::counters::Timer::start(crate::counters::TAKE);
         let clamped;
@@ -2251,6 +2299,10 @@ impl Replay<'_> {
         let mut overguard_broke = false;
         let mut shield_broke = false;
         let mut armour = None;
+        let mixed_dot = source == DOT && vector.len() > 1 && !self.compact_score;
+        let mut overguard_factor = 0.0;
+        let mut shield_fraction = 0.0;
+        let mut health_fraction = 0.0;
         if self.pools[0] > 0.0 {
             let mut value = psum(vector.iter().map(|(k, raw)| raw * if *k == VOID || *k == RADIANT { 1.5 } else { 1.0 }))
                 * self.vulnerability(MAGNETIC);
@@ -2265,6 +2317,7 @@ impl Replay<'_> {
             let drain = value * fraction;
             self.pools[0] = pmax(0.0, self.pools[0] - drain);
             earlier_hit += drain;
+            if mixed_dot { overguard_factor = drain / vector.iter().map(|(_, raw)| raw).sum::<f64>(); }
             if let Some((_, steal, cap, uptime)) = fortifier {
                 self.fortifier_damage += drain;
                 let stolen = drain * steal * uptime;
@@ -2298,6 +2351,7 @@ impl Replay<'_> {
             );
             let a = pmin(self.pools[1], shield * fraction);
             let bb = pmin(self.pools[2], bypass * fraction);
+            shield_fraction = fraction;
             self.pools[1] -= a;
             self.pools[2] -= bb;
             applied += a + bb;
@@ -2327,6 +2381,7 @@ impl Replay<'_> {
                 amount *= weak + (1.0 - weak) * SHIELD_GATE_LEAK;
             }
             let drain = pmin(self.pools[2], amount);
+            if mixed_dot && value > 0.0 { health_fraction = drain / value; }
             self.pools[2] -= drain;
             applied += drain;
             health_hit += amount;
@@ -2336,6 +2391,15 @@ impl Replay<'_> {
         if !self.compact_score && source == DOT && vector.len() == 1 {
             let d = vector[0].0;
             *self.dot_by_type.entry(d).or_insert(0.0) += applied;
+        } else if mixed_dot {
+            let magnetic = self.vulnerability(MAGNETIC);
+            for &(kind, raw) in vector {
+                let health = self.health_value(kind, raw, t, &mut armour);
+                let shield = if self.shield_bypass.contains(&kind) { health }
+                    else { raw * (1.0 + self.faction_delta(kind)).max(0.0) * magnetic };
+                *self.dot_by_type.entry(kind).or_insert(0.0) +=
+                    raw * overguard_factor + shield * shield_fraction + health * health_fraction;
+            }
         }
         let weak = match weak_kill {
             WeakKill::Flag(true) => self.head,
@@ -2464,6 +2528,7 @@ impl Replay<'_> {
                 Some(m) => pmin(m, t - last),
             });
         }
+        self.live_dots_start = self.dots.len();
         self.last_kill = Some(t);
         self.pools = self.full;
         self.states.clear();
@@ -2971,6 +3036,7 @@ impl Replay<'_> {
                 if !self.heat_chains.active() {
                     self.heat_token += 1;
                     let token = self.heat_token;
+                    self.heat_next_tick = t + 1.0;
                     self.push(t + 1.0, Kind::Heat(token), Some(self.gen));
                 }
                 { let _t = crate::counters::Timer::start(crate::counters::HEAT); self.heat_chains.add(t, absence, n, n * r.seed, duration, scale); }
@@ -3026,7 +3092,7 @@ impl Replay<'_> {
                     if !r.shared {
                         per += r.coefficient;
                     }
-                    self.dots.push(DotInstance { dtype: d, per, count: n, end: t + duration, dist: None });
+                    self.dots.push(DotInstance { dtype: d, per, count: n, end: t + duration, next_tick: t + 1.0, dist: None });
                     self.dot_modes.push(self.form);
                     self.dot_sources.push(st);
                     let instance = self.dots.len() - 1;
@@ -3617,6 +3683,11 @@ pub struct Restore {
 
 /// `apply_hit` 读取的一次近战命中的参数。
 pub struct HitSpec {
+    pub detonate_status: bool,
+    pub uses_component: bool,
+    pub lands: bool,
+    /// The secondary radial's hit spec and its impact times relative to this swing.
+    pub radial_followup: Option<(i64, Vec<f64>)>,
     pub atten: f64,
     pub slam: bool,
     pub combo_multiplier: bool,
@@ -4036,6 +4107,7 @@ impl Replay<'_> {
                 Kind::Heat(token) => {
                     if self.heat_chains.active() && token == self.heat_token {
                         let generation = self.gen;
+                        self.heat_next_tick = t + 1.0;
                         let value = self.heat_chains.seed() + self.heat_acc * self.heat_chains.alive();
                         let cv2 = 1.0 / pmax(self.heat_chains.count(), 1e-9);
                         if self.cycle.map(|c|c.source_mode_charge).unwrap_or(false) {
@@ -4138,6 +4210,7 @@ impl Replay<'_> {
                     }
                 }
                 Kind::IndependentDot(i) => {
+                    self.dots[i].next_tick = t + 1.0;
                     let alive = stack_alive(&self.dots[i]);
                     let (count, per, end, d) = (self.dots[i].count, self.dots[i].per, self.dots[i].end, self.dots[i].dtype);
                     if count * alive > 0.0 && t <= end + 1e-9 {
@@ -4226,6 +4299,12 @@ impl Replay<'_> {
                 }
                 Kind::NoxPayload(part,weight) => {
                     self.radial_hit_at(part,1.0,t,true,Some(weight),0.0)?;
+                }
+                Kind::SlamWave(part) => {
+                    let generation = self.gen;
+                    self.delayed_attacks += 1;
+                    self.radial_hit(part, 1.0, t, true)?;
+                    if self.gen == generation { self.apply_lifted(part, t); }
                 }
                 Kind::DelayedRadial(part, sniper_factor) => {
                     self.delayed_attacks += 1;
@@ -4547,10 +4626,20 @@ impl Replay<'_> {
                         }
                         self.heavy_flag = pending.heavy;
                         self.no_co_flag = spec.no_co;
-                        let (heavy_active, _) = self.model(t)?;
+                        self.melee_component = spec.uses_component.then_some(pending.id);
+                        let (heavy_active, radial_part) = self.model(t)?;
                         self.heavy_flag = false;
                         self.no_co_flag = false;
+                        self.melee_component = None;
                         active = self.melee_apply(heavy_active, pending.id, self.melee_heavy_multiplier)?;
+                        if let (Some(part), Some((id, delays))) = (radial_part, &spec.radial_followup) {
+                            let wave = self.melee_apply(part, *id, self.melee_heavy_multiplier)?;
+                            for delay in delays {
+                                if t + delay < self.window {
+                                    self.push(t + delay, Kind::SlamWave(wave), None);
+                                }
+                            }
+                        }
                     }
                     let mut radial = if self.melee.is_some() { None } else { radial };
                     if let (Some((delay_seconds, max_projectiles, _)), false) = (self.mines, self.impact_embed) {
@@ -4738,6 +4827,10 @@ impl Replay<'_> {
                         self.volley_rounds=1.0;
                         let a=&self.stats[active];
                         let shot_cost=a.ammo_cost*loaded;
+                        if self.timeline.is_some() {
+                            self.volley_events.push(VolleyEvent { time: t, rounds: loaded, charge: a.charge_time * loaded,
+                                projectiles: a.multishot, cost: shot_cost });
+                        }
                         let mut next_ammo=self.ammo-shot_cost;
                         let mut reload_wait=0.0;
                         if !self.infinite_ammo && next_ammo<=1e-9 && shot_cost>0.0 {
@@ -5381,6 +5474,11 @@ impl Replay<'_> {
                         delay = if s.reload_time != 0.0 { s.reload_time } else { 1.0 / speed };
                     }
                     if let Some(hit) = melee_hit {
+                        let hit_spec = self.hit_spec(hit.id)?;
+                        if hit_spec.lands && self.gen == generation {
+                            if hit_spec.radial_followup.is_some() { self.apply_lifted(active, t); }
+                            if hit_spec.detonate_status { self.detonate_status(t)?; }
+                        }
                         let before = self.melee_count;
                         let tier_before = self.melee.as_ref().unwrap().tier(before);
                         let s = &self.stats[active];
@@ -5404,7 +5502,7 @@ impl Replay<'_> {
                         self.melee_recovery_token += 1;
                         // 近战事件包括重击命中、连击档位提升和重置。
                         let tier_after = self.melee.as_ref().unwrap().tier(self.melee_count);
-                        if hit.heavy {
+                        if hit.heavy && hit_spec.lands {
                             self.signal("on-melee-heavy-hit", t, 1.0);
                         }
                         if tier_after > tier_before {
@@ -5415,7 +5513,6 @@ impl Replay<'_> {
                         if hit.phase & 2 != 0 {
                             self.signal("on-melee-slam", t, 1.0);
                         }
-                        let hit_spec = self.hit_spec(hit.id)?;
                         if self.timeline.is_some() && self.melee_events.len() < 400 {
                             self.melee_events.push(MeleeEvent { id: hit.id, time: t, combo: self.melee_count,
                                 before, regenerated: self.melee_recovered,
@@ -5706,6 +5803,7 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         physical_lane_selected:None,lane_stratum: input.lane_stratum,
         volley_rounds: 1.0,
         volley_shot_resume: None,
+        volley_events: Vec::new(),
         melee_count: 0.0,
         melee_heavy_multiplier: 1.0,
         melee_last_hit: f64::NEG_INFINITY,
@@ -5719,6 +5817,7 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         melee_index: 0,
         heavy_flag: false,
         no_co_flag: false,
+        melee_component: None,
         melee_heavy_now: false,
         affinity_per_kill: input.affinity_per_kill,
         affinity: 0.0,
@@ -5738,6 +5837,7 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         native_radial_groups: provider.native_radial_groups(),
         magnetic_arrivals: Vec::new(),
         dots: Vec::new(),
+        live_dots_start: 0,
         dot_modes: Vec::new(),
         dot_sources: Vec::new(),
         proc_source: None,
@@ -5747,6 +5847,7 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         blasts: Vec::new(),
         blast_procs: VecDeque::new(),
         heat_acc: 0.0,
+        heat_next_tick: 0.0,
         heat_token: 0,
         heat_chains: HeatChains::new(),
         heat_sources: [HeatChains::new(),HeatChains::new()],
@@ -6033,6 +6134,15 @@ pub struct MeleeEvent {
     pub multiplier: f64,
 }
 
+#[derive(Clone, Debug)]
+pub struct VolleyEvent {
+    pub time: f64,
+    pub rounds: f64,
+    pub charge: f64,
+    pub projectiles: f64,
+    pub cost: f64,
+}
+
 pub struct TrajectoryDetails {
     pub melee_events: Vec<MeleeEvent>,
     pub fortifier: (f64, f64, f64),
@@ -6072,6 +6182,7 @@ pub struct TrajectoryDetails {
     pub reloads: i64,
     pub recharges: i64,
     pub delayed_attacks: i64,
+    pub volley_events: Vec<VolleyEvent>,
     pub reload_shell_events: Vec<(f64, f64, &'static str, &'static str)>,
     pub syndicate_events: Vec<(f64, String, f64)>,
 }
@@ -6156,6 +6267,7 @@ fn run_trajectory(input: TrajectoryInput, provider: &dyn ReplayProvider, step: O
             reloads: replay.reloads,
             recharges: replay.recharges,
             delayed_attacks: replay.delayed_attacks,
+            volley_events: std::mem::take(&mut replay.volley_events),
             reload_shell_events: replay.reload_shell_events.into_iter().map(|(t, rounds, source, form)| {
                 (t, rounds, source, form_name(form))
             }).collect(),

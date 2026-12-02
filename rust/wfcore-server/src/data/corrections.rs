@@ -33,6 +33,15 @@ pub(super) fn apply(engine: &mut EngineData, wiki_weapon_overrides: &Value) -> R
     for (path, arcane) in &mut engine.arcanes {
         merge(arcane, &engine.rules.arcanes["supplements"][path]);
     }
+    let reference = engine.mechanics.get_mut("combat-reference").expect("validated by loader");
+    for (rules, field) in [("incarnonGauges", "incarnon"), ("nativeTriggers", "nativeTriggers"),
+                           ("projectileHeadshot", "projectileHeadshot"), ("impactHeadshot", "impactHeadshot")] {
+        if reference[field].is_null() { reference[field] = json!({}); }
+        let records = reference[field].as_object_mut().unwrap();
+        for (key, value) in entries(&engine.rules.weapons[rules]) {
+            records.entry(key).or_insert_with(|| value.clone());
+        }
+    }
     apply_mod_releases(engine);
     apply_disposition(engine);
     apply_client_updates(engine)?;

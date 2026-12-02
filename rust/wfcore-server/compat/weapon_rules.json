@@ -1,4 +1,41 @@
 {
+  "projectileHeadshot": {
+    "/Lotus/Weapons/Tenno/Bows/Omicrus/OmicrusWavePlayerProj": true,
+    "/Lotus/Weapons/Tenno/Bows/Omicrus/OmicrusPerfectWavePlayerProj": true,
+    "/Lotus/Weapons/Tenno/Bows/HuntingBowIncarnonAltFireWaveProj": true,
+    "/Lotus/Weapons/Tenno/Bows/MkIHuntingBowIncarnonAltFireWaveProj": true,
+    "/Lotus/Weapons/Tenno/Bows/PrimeHuntingBowIncarnonAltFireWaveProj": true,
+    "/Lotus/Weapons/Tenno/Bows/StalkerBowIncarnonAltFireWaveProj": true,
+    "/Lotus/Weapons/Tenno/LongGuns/GyreRifle/GyrRifleWaveProj": true,
+    "/Lotus/Weapons/Tenno/LongGuns/GyreRifle/GyrRifleWaveProjMS": true,
+    "/Lotus/Weapons/Tenno/LongGuns/PrimeAlternox/PrimeAlternoxWaveProj": false,
+    "/Lotus/Weapons/Tenno/LongGuns/PrimeAlternox/PrimeAlternoxWaveProjMS": true,
+    "/Lotus/Weapons/Tenno/LongGuns/TnoLotusPodShotgun/TnoLotusPodShotgunWaveProj": true,
+    "/Lotus/Weapons/Tenno/LongGuns/PrimeSteflos/PrimeSteflosShotgunWaveProj": true,
+    "/Lotus/Weapons/Tenno/Pistol/LexAltFireProjectile": true,
+    "/Lotus/Weapons/Tenno/Pistols/PrimeLex/PrimeLexAltFireProjectile": true,
+    "/Lotus/Weapons/Tenno/Zariman/LongGuns/PumpShotgun/ZarimanShotgunAltWaveProj": true
+  },
+  "impactHeadshot": {
+    "/Lotus/Weapons/Corpus/BoardExec/Primary/CrpBEArcaPlasmor/CrpBEArcaPlasmor": {"0": "/Lotus/Weapons/Corpus/BoardExec/Primary/CrpBEArcaPlasmor/CrpBEArcaPlasmorProjectile"},
+    "/Lotus/Weapons/Corpus/LongGuns/CrpShotgun/CrpShotgun": {"0": "/Lotus/Weapons/Corpus/LongGuns/CrpShotgun/CrpShotgunProjectile"},
+    "/Lotus/Weapons/Tenno/LongGuns/PrimeAlternox/PrimeAlternoxWeapon": {"0": "/Lotus/Weapons/Tenno/LongGuns/PrimeAlternox/PrimeAlternoxWaveProj"},
+    "/Lotus/Weapons/Tenno/LongGuns/PrimeFulmin/PrimeFulmin": {"0": "/Lotus/Weapons/Tenno/LongGuns/PrimeFulmin/PrimeFulminShotgunProj"},
+    "/Lotus/Weapons/Tenno/LongGuns/TnWispRifle/TnWispRifle": {"0": "/Lotus/Weapons/Tenno/LongGuns/TnWispRifle/TnWispRifleShotgunProj"}
+  },
+  "nativeTriggers": {
+    "/Lotus/Weapons/Tenno/Melee/Scythe/TnChoirScythe/TnChoirScythe": {"id": "harmony-heavy-kill", "label": "Harmony", "source": "/Lotus/Weapons/Tenno/Melee/Scythe/TnChoirScythe/TnChoirScythe", "kind": "on-melee-heavy-kill", "duration": 30, "maxStacks": 1, "effects": [{"upgradeType": "WEAPON_PROC_TIME", "operation": "STACKING_MULTIPLY", "value": 0.3}]}
+  },
+  "incarnonGauges": {
+    "/Lotus/Weapons/Corpus/Pistols/CrpHandRL/CorpusHandRocketLauncher": {
+      "pool": 120, "hits": 3, "gain": 40, "chargeOn": "direct_hits", "enterSeconds": 1.4, "exitSeconds": 0.6,
+      "source": "data/weapons/secondary/angstrum_incarnon.yaml", "referenceId": "angstrum_incarnon"
+    },
+    "/Lotus/Weapons/Corpus/Pistols/CrpHandRL/PrismaAngstrum": {
+      "pool": 120, "hits": 3, "gain": 40, "chargeOn": "direct_hits", "enterSeconds": 1.4, "exitSeconds": 0.6,
+      "source": "data/weapons/secondary/prisma_angstrum_incarnon.yaml", "referenceId": "prisma_angstrum_incarnon"
+    }
+  },
   "buildIssues": {
     "/Lotus/Types/Enemies/TennoReplicants/OraxiaEnemy/OraxiaEnemyMeleeWeapon": "weapon has no compatible supported MODs",
     "/Lotus/Types/Game/LotusSpeedballMeleeWeapon": "weapon has no compatible supported MODs",

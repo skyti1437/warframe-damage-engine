@@ -62,8 +62,8 @@ def standalone_status_limitations(response):
 
 
 def standalone_slam_response(entry, expected):
-    """将径向基伤修正应用到冻结样本的受影响字段。"""
-    if not entry["id"].endswith("magistar-slam-bullet"):
+    """在冻结样本上应用径向基伤和震波独立乘区的预期差异。"""
+    if not (entry["id"].endswith("magistar-slam-bullet") or entry["id"] == "fragor-regular-jump-slam"):
         return expected
     expected = copy.deepcopy(expected)
     deltas = json.loads(GOLDEN.with_name("radial_slam_delta.json").read_text(encoding="utf-8"))
@@ -75,11 +75,28 @@ def standalone_slam_response(entry, expected):
     return expected
 
 
+def glaive_component_response(case_id, expected):
+    if case_id not in ("simulate-glaive-detonation", "glaive-flight-and-heavy-efficiency", "glaive-throw",
+                       "matrix-glaive-throw"):
+        return expected
+    result = copy.deepcopy(expected)
+    delta = json.loads(GOLDEN.with_name("glaive_components_delta.json").read_text(encoding="utf-8"))[case_id]
+    for path, value in delta["fields"]:
+        parent = result
+        for key in path[:-1]:
+            parent = parent[key]
+        parent[path[-1]] = value
+    for field, values in delta.get("timelinePoints", {}).items():
+        for index, value in values.items():
+            result["benchmarkTimeline"]["points"][int(index)][field] = value
+    return result
+
+
 def standalone_simulate_response(entry):
     """在冻结回执上叠加已确认的独立 Rust 行为。"""
     expected = standalone_slam_response(entry, standalone_status_limitations(entry["expected"]["response"]))
     if entry["id"] != "simulate-torid-cycle":
-        return expected
+        return glaive_component_response(entry["id"], expected)
     delta = json.loads(GOLDEN.with_name("phase1_torid_beam_delta.json").read_text(encoding="utf-8"))
     for path, value in delta:
         parent = expected
@@ -389,13 +406,13 @@ class Phase2bSimulateTests(unittest.TestCase):
         self.assertTrue(all(row["status"] == 200 for row in rows))
         timeline = {row["id"]: row["response"]["benchmarkTimeline"] for row in rows}
         self.assertEqual(timeline["base"]["shots"], 11)
-        self.assertAlmostEqual(timeline["base"]["windowDps"], 30438.35, places=2)
-        self.assertAlmostEqual(timeline["crit"]["windowDps"], 20275.25, places=2)
+        self.assertAlmostEqual(timeline["base"]["windowDps"], 43032.96, places=2)
+        self.assertAlmostEqual(timeline["crit"]["windowDps"], 34663.95, places=2)
         self.assertEqual(timeline["crit"]["windowDps"], timeline["no_arcane_crit"]["windowDps"])
         self.assertGreater(timeline["no_arcane_crit"]["killsPerMinute"], timeline["no_arcane"]["killsPerMinute"])
         self.assertGreater(timeline["base"]["dotByType"]["DT_FIRE"], 0)
         self.assertEqual(timeline["short"]["dotByType"].get("DT_FIRE", 0), 0)
-        self.assertAlmostEqual(timeline["short"]["windowDps"], 4633.42, places=2)
+        self.assertAlmostEqual(timeline["short"]["windowDps"], 7921.66, places=2)
 
     def test_fragor_slam_uses_radial_status_chance(self):
         common = {"weapon": FRAGOR, "enemy": TARGET, "level": 170, "windowSeconds": 2,
@@ -732,7 +749,8 @@ class Phase2bSimulateTests(unittest.TestCase):
             with self.subTest(case=case["id"]):
                 self.assertEqual(row["status"], 200, row["response"].get("error"))
                 expected = json.loads(json.dumps(app.simulate_manual_payload(case["body"]), allow_nan=False))
-                self.assert_same(standalone_status_limitations(expected), row["response"])
+                expected = standalone_slam_response(case, standalone_status_limitations(expected))
+                self.assert_same(glaive_component_response(case["id"], expected), row["response"])
 
     def test_invalid_requests(self):
         valid = {"weapon": BRATON, "enemy": TARGET}

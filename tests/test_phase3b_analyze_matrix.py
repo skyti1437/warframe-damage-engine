@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from tests.test_phase2a_server import CONTENT_TYPE, FINGERPRINT, GOLDEN, HOST, ROOT, SERVER, free_port, ready_server
 from tests.test_phase2b_simulate import ARCANES, BRATON, GLAIVE, ORTHOS, STANCES, TARGET
-from tests.test_phase2b_simulate import standalone_simulate_response, standalone_slam_response
+from tests.test_phase2b_simulate import glaive_component_response, standalone_simulate_response, standalone_slam_response
 from tools.phase0_benchmark_and_record import differences, stable_response
 
 
@@ -241,10 +241,8 @@ class Phase3bAnalyzeMatrixTests(unittest.TestCase):
                 self.assertEqual(result["status"], 200, result["response"])
                 expected = app.trait_matrix_payload(entry["body"])
                 if entry["id"] == "glaive-throw":
-                    # 重召回爆炸使用两倍紫卡暴率，投掷直击沿用普通系数。
-                    for sign, changes in (("positive", (36.63, 48.36)), ("negative", (-29.31, -19.34))):
-                        crit = next(row for row in expected["matrix"][sign] if row["code"] == "0")
-                        crit["pct_31"], crit["pct_21"] = changes
+                    # 直击与召回各读其伤害组成，物理词条收益、搜索槽序和容量随之变化。
+                    expected = glaive_component_response("matrix-glaive-throw", expected)
                 if entry["id"] == "null-exilus":
                     # 冻结 Python 参考在宿主死亡时结束毒气，独立 Rust 继续结算原地气云。
                     gas = next(row for row in expected["matrix"]["positive"] if row["code"] == "GA")

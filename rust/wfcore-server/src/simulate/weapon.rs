@@ -480,7 +480,7 @@ struct ModeCache {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum ReplayPart { Radial(usize), Slam, Field, Terminal, StugEmbed, StugExplosion, StugChild,
+pub(super) enum ReplayPart { Radial(usize), Slam, SlamWave, GlaiveDirect, GlaiveBounce, GlaiveRecall, Field, Terminal, StugEmbed, StugExplosion, StugChild,
     DiscImpact, DiscBlast, DiscAura }
 
 #[derive(Clone)]
@@ -716,6 +716,16 @@ impl<'a> Weapon<'a> {
         Ok(self.reduce_prepared(index, prep, effects, status_count, heavy, skipped))
     }
 
+    pub fn charged_volley(&self, index: usize, rounds: u64, effects: &[Effect], status_count: f64)
+        -> SimResult<ModdedFields> {
+        let profile = self.profile(index);
+        let mut prep = self.prepare(index, &self.modes[index], profile, false, false)?;
+        // Loading extra rounds changes the firing iterations only. The original
+        // pellet count still normalizes flat damage and status chance.
+        prep.charged_fire_iterations = Some(rounds as f64 * num(&profile["chargeVolley"]["rawFireIterations"]));
+        Ok(self.reduce_prepared(index, &prep, effects, status_count, false, &[]))
+    }
+
     pub fn prepare_replay_part(&self, index: usize, part: ReplayPart,
         prepare_mode: impl FnOnce() -> Value) -> SimResult<Rc<ModsPrep>> {
         let mut parts = self.cache[index].parts.borrow_mut();
@@ -736,7 +746,14 @@ impl<'a> Weapon<'a> {
             return Err(reason.to_owned());
         }
         if mode["behaviorKind"] == "auxiliary-melee" { return Err("此模式是远程武器的辅助近战攻击".into()); }
-        let damage = &mode["damage"];
+        let full = &mode["damage"];
+        let perfect = &self.mode_profile("charge-profiles", index)["perfect"];
+        let perfect_release = !part && perfect["paysOff"] == true
+            && self.req.scenario.state.and_then(|state| state.get("perfectCharge")) != Some(&Value::Bool(false))
+            && full["projectile"] == perfect["fullProjectile"]
+            && (num(&full["total"]) - num(&perfect["fullTotal"])).abs() <= 0.02;
+        let damage = if perfect_release { &perfect["damage"] } else { full };
+        let draw_ratio = if perfect_release { num(&perfect["ratio"]) } else { 1.0 };
         let base = named(&damage["types"]);
         if base.is_empty() { return Err("射击模式缺少伤害数据".into()); }
         let scaling = nonzero(&mode["chargeDamageMultiplier"], 1.0);
@@ -784,6 +801,7 @@ impl<'a> Weapon<'a> {
             direct_source_stack_damage: truth(&profile["directTakesVictimStackDamage"]) && !part,
             notes, distance: if part { None } else { self.req.scenario.distance }, falloff,
             speed_falloff: !rr.is_empty(),
+            independent_slam_damage: true,
             innate_multishot: native_multishot, native_ignore_fire_iterations: truth(&mode["nativeIgnoreFireIterations"]),
             per_pellet_proc: proc / native_multishot.max(1.0),
             incarnon_form: is_incarnon, incarnon_pool: pool,
@@ -803,10 +821,14 @@ impl<'a> Weapon<'a> {
             } else if num(&mode["fireRate"]) == 0.0 { Num::F(0.0) }
             else { numeric(&mode["fireRate"], Num::F(0.0)) },
             charge_scales: charge["scalesWithFireRate"].as_bool().unwrap_or(self.req.weapon["slot"] != "arch_gun"),
-            charge_seconds: num(&charge["seconds"]), bow_draw: if truth(&profile["bow"]) { Some(num(&profile["drawSeconds"])) } else { None },
+            charge_seconds: num(&charge["seconds"]) * draw_ratio, bow_draw: if truth(&profile["bow"]) { Some(num(&profile["drawSeconds"]) * draw_ratio) } else { None },
             continuous, radial_only: radial,
             ignore_headshot_bonus: Some(!radial && !part &&
-                (truth(&damage["ignoreHeadshotBonus"]) || truth(&damage["impactIgnoreHeadshotBonus"]))),
+                (damage["ignoreHeadshotBonus"].as_bool().unwrap_or_else(||
+                    truth(&self.reference["projectileHeadshot"][text(&damage["projectile"])]))
+                || damage["impactIgnoreHeadshotBonus"].as_bool().unwrap_or_else(||
+                    damage["projectile"].as_str().is_some_and(|p|
+                        self.reference["impactHeadshot"][self.path][index.to_string()].as_str() == Some(p))))),
             copy: truth(copy).then(|| (copy["scale"].as_f64().unwrap_or(1.0),
                 copy.get("critChance").map(|v| numeric(v, Num::F(0.0))), copy["critMultiplier"].as_f64(), copy["procChance"].as_f64())),
             super_crit: passive["superCritOnStatus"]["chance"].as_f64().filter(|_| !is_incarnon)
