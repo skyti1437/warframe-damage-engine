@@ -37,7 +37,30 @@ pub fn ramp_index(age: f64, scale: f64) -> usize {
 }
 
 pub fn decay_steps(level: f64) -> Vec<f64> {
-    HEAT_DECAY.iter().copied().filter(|v| *v <= level + 1e-9).collect()
+    decay_steps_slice(level).to_vec()
+}
+
+// 降序步表中满足原比较条件的值构成连续后缀。
+fn decay_steps_slice(level: f64) -> &'static [f64] {
+    let cutoff = level + 1e-9;
+    let start = HEAT_DECAY.iter().position(|&value| value <= cutoff).unwrap_or(HEAT_DECAY.len());
+    &HEAT_DECAY[start..]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decay_steps_preserve_thresholds_and_nan() {
+        for level in [f64::NAN, f64::NEG_INFINITY, -1e-8, -1e-9, -0.0, f64::INFINITY]
+            .into_iter()
+            .chain(HEAT_DECAY.into_iter().flat_map(|step| [step - 2e-9, step - 1e-9, step]))
+        {
+            let expected: Vec<_> = HEAT_DECAY.iter().copied().filter(|&value| value <= level + 1e-9).collect();
+            assert_eq!(decay_steps(level), expected);
+        }
+    }
 }
 
 pub fn decay_index(age: f64, scale: f64, steps: &[f64]) -> usize {
@@ -56,7 +79,6 @@ struct DeadItem {
     scale: f64,
     levels: FMap,
     step: FxIndexMap<u64, usize>,
-    steps: FxIndexMap<u64, Vec<f64>>,
     cleared: bool,
 }
 
@@ -244,7 +266,7 @@ impl HeatChains {
     fn schedule_dead(&mut self, item: usize, level: u64) {
         let it = &self.dead_arena[item];
         let n = it.step[&level];
-        if (n as i64) < it.steps[&level].len() as i64 - 1 {
+        if n + 1 < decay_steps_slice(fval(level)).len() {
             let time = it.end + ((n + 1) as f64 * 1.5) * it.scale;
             self.push(time, Ev::Dead { item, level });
         }
@@ -264,7 +286,7 @@ impl HeatChains {
             Ev::Young { start, index } => ramp_index(t - start, self.scale) >= index,
             Ev::Dead { item, level } => {
                 let it = &self.dead_arena[item];
-                decay_index(t - it.end, it.scale, &it.steps[&level]) > it.step[&level]
+                decay_index(t - it.end, it.scale, decay_steps_slice(fval(level))) > it.step[&level]
             }
             Ev::Boost { item, index } => {
                 let it = &self.boost_arena[item];
@@ -306,7 +328,7 @@ impl HeatChains {
                     if live != 0.0 && !cleared {
                         let (old, new, w, n) = {
                             let it = &self.dead_arena[item];
-                            let steps = &it.steps[&level];
+                            let steps = decay_steps_slice(fval(level));
                             let n = it.step[&level];
                             (steps[n], steps[n + 1], it.levels[&level], n)
                         };
@@ -347,8 +369,8 @@ impl HeatChains {
     fn rebuild(&mut self, t: f64) {
         self.clear_incremental(t);
         let g = self.g;
-        let starts: Vec<(u64, f64)> = self.young.iter().map(|(k, w)| (*k, *w)).collect();
-        for (k, w) in starts {
+        for position in 0..self.young.len() {
+            let (&k, &w) = self.young.get_index(position).unwrap();
             let start = fval(k);
             let index = ramp_index(t - start, self.scale);
             self.young_index.insert(k, index);
@@ -356,18 +378,18 @@ impl HeatChains {
             self.schedule_young(start);
         }
         self.up += self.mature * g * 0.5;
-        let dead: Vec<usize> = self.dead.iter().copied().collect();
-        for item in dead {
+        for position in 0..self.dead.len() {
+            let item = self.dead[position];
             if self.dead_arena[item].cleared {
                 continue;
             }
-            let levels: Vec<(u64, f64)> = self.dead_arena[item].levels.iter().map(|(k, w)| (*k, *w)).collect();
-            for (level, w) in levels {
-                let (n, sn) = {
+            for position in 0..self.dead_arena[item].levels.len() {
+                let (level, w, n, sn) = {
                     let it = &self.dead_arena[item];
-                    let steps = &it.steps[&level];
+                    let (&level, &w) = it.levels.get_index(position).unwrap();
+                    let steps = decay_steps_slice(fval(level));
                     let n = decay_index(t - it.end, it.scale, steps);
-                    (n, steps[n])
+                    (level, w, n, steps[n])
                 };
                 self.dead_arena[item].step.insert(level, n);
                 self.down += w * sn;
@@ -379,8 +401,8 @@ impl HeatChains {
                 self.schedule_dead(item, level);
             }
         }
-        let boost: Vec<usize> = self.boost.iter().copied().collect();
-        for item in boost {
+        for position in 0..self.boost.len() {
+            let item = self.boost[position];
             let ramp = {
                 let it = &self.boost_arena[item];
                 ramp_index(t - it.start, it.scale)
@@ -444,12 +466,11 @@ impl HeatChains {
             let levels: FMap = levels.into_iter().filter(|(l, w)| fval(*l) > 0.0 && *w > 0.0).collect();
             if !levels.is_empty() {
                 let step: FxIndexMap<u64, usize> = levels.keys().map(|l| (*l, 0usize)).collect();
-                let steps: FxIndexMap<u64, Vec<f64>> = levels.keys().map(|l| (*l, decay_steps(fval(*l)))).collect();
-                let pairs: Vec<(u64, f64)> = levels.iter().map(|(k, w)| (*k, *w)).collect();
-                self.dead_arena.push(DeadItem { end: e.end, scale: e.scale, levels, step, steps, cleared: false });
+                self.dead_arena.push(DeadItem { end: e.end, scale: e.scale, levels, step, cleared: false });
                 let item = self.dead_arena.len() - 1;
                 self.dead.push_back(item);
-                for (lk, w) in pairs {
+                for position in 0..self.dead_arena[item].levels.len() {
+                    let (&lk, &w) = self.dead_arena[item].levels.get_index(position).unwrap();
                     self.down += w * fval(lk);
                     let prev = *self.dead_levels.get(&lk).unwrap_or(&0.0);
                     self.dead_levels.insert(lk, prev + w);
@@ -612,8 +633,7 @@ impl HeatChains {
         self.seeds *= q;
         self.mature *= q;
         for v in self.young.values_mut() { *v *= q; }
-        let dead: Vec<usize> = self.dead.iter().copied().collect();
-        for item in dead {
+        for &item in &self.dead {
             for v in self.dead_arena[item].levels.values_mut() {
                 *v *= q;
             }

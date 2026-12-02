@@ -1,11 +1,11 @@
 //! 配装效果分组、属性结算与异况超量计算。
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::co::{self, Dict, Element, D};
 use crate::fx::FxHashMap;
-use crate::pymath::{pmax, pmin, pow, psum};
+use crate::pymath::{pmax, pmin, pow, psum, PySum};
 
 /// 保留参考实现中的整数和浮点数类型。
 #[derive(Clone, Copy, Debug)]
@@ -49,12 +49,14 @@ impl Num {
 
 /// `sum(values)` 对空序列返回整数零。
 fn pysum(values: impl IntoIterator<Item = f64>) -> Num {
-    let values: Vec<f64> = values.into_iter().collect();
-    if values.is_empty() {
-        Num::I(0)
-    } else {
-        Num::F(psum(values))
+    let mut values = values.into_iter();
+    let Some(first) = values.next() else { return Num::I(0); };
+    let mut sum = PySum::new();
+    sum.add(first);
+    for value in values {
+        sum.add(value);
     }
+    Num::F(sum.value())
 }
 
 /// 对应 `quantize_base_crit_damage` 的基础暴伤量化。
@@ -106,23 +108,26 @@ pub fn name(d: D) -> String {
     with_names(|n| n.names[d as usize].clone())
 }
 
-fn elements() -> co::Elements {
-    let id = intern;
-    let (fire, cold, electricity, toxin) = (id("DT_FIRE"), id("DT_FREEZE"), id("DT_ELECTRICITY"), id("DT_POISON"));
-    co::Elements {
-        physical: [id("DT_IMPACT"), id("DT_PUNCTURE"), id("DT_SLASH")],
-        base: [fire, cold, electricity, toxin],
-        combos: vec![
-            (fire, cold, id("DT_EXPLOSION")),
-            (fire, electricity, id("DT_RADIATION")),
-            (fire, toxin, id("DT_GAS")),
-            (cold, electricity, id("DT_MAGNETIC")),
-            (cold, toxin, id("DT_VIRAL")),
-            (electricity, toxin, id("DT_CORROSIVE")),
-        ],
-        electricity,
-        radiation: id("DT_RADIATION"),
-    }
+fn elements() -> &'static co::Elements {
+    static ELEMENTS: OnceLock<co::Elements> = OnceLock::new();
+    ELEMENTS.get_or_init(|| {
+        let id = intern;
+        let (fire, cold, electricity, toxin) = (id("DT_FIRE"), id("DT_FREEZE"), id("DT_ELECTRICITY"), id("DT_POISON"));
+        co::Elements {
+            physical: [id("DT_IMPACT"), id("DT_PUNCTURE"), id("DT_SLASH")],
+            base: [fire, cold, electricity, toxin],
+            combos: vec![
+                (fire, cold, id("DT_EXPLOSION")),
+                (fire, electricity, id("DT_RADIATION")),
+                (fire, toxin, id("DT_GAS")),
+                (cold, electricity, id("DT_MAGNETIC")),
+                (cold, toxin, id("DT_VIRAL")),
+                (electricity, toxin, id("DT_CORROSIVE")),
+            ],
+            electricity,
+            radiation: id("DT_RADIATION"),
+        }
+    })
 }
 
 const BUCKETS: &[&str] = &[
@@ -339,20 +344,21 @@ struct Applied<'a> {
     indexes: Vec<usize>,
     bucket_offsets: [usize; OTHER + 2],
     bucket_rows: Vec<usize>,
+    bucket_ops: Vec<(u8, f64)>,
 }
 
 impl<'a> Applied<'a> {
     fn idx(&self, b: usize) -> &[usize] {
         &self.bucket_rows[self.bucket_offsets[b]..self.bucket_offsets[b + 1]]
     }
-    fn ops(&self, b: usize) -> Vec<(u8, f64)> {
-        self.idx(b).iter().map(|&i| (self.rows[i].op, self.rows[i].value)).collect()
+    fn ops(&self, b: usize) -> &[(u8, f64)] {
+        &self.bucket_ops[self.bucket_offsets[b]..self.bucket_offsets[b + 1]]
     }
     fn ops_where(&self, b: usize, keep: impl Fn(&Row) -> bool) -> Vec<(u8, f64)> {
         self.idx(b).iter().filter(|&&i| keep(self.rows[i].row)).map(|&i| (self.rows[i].op, self.rows[i].value)).collect()
     }
-    fn values(&self, b: usize) -> Vec<f64> {
-        self.idx(b).iter().map(|&i| self.rows[i].value).collect()
+    fn values(&self, b: usize) -> impl Iterator<Item = f64> + '_ {
+        self.ops(b).iter().map(|&(_, value)| value)
     }
     fn empty(&self, b: usize) -> bool {
         self.idx(b).is_empty()
@@ -538,12 +544,15 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
     }
     let mut cursor = bucket_offsets;
     let mut bucket_rows = vec![0; rows.len()];
+    let mut bucket_ops = vec![(0, 0.0); rows.len()];
+    // 各桶内保留输入顺序，数值结算可直接借用连续切片。
     for (index, row) in rows.iter().enumerate() {
         let slot = &mut cursor[row.bucket];
         bucket_rows[*slot] = index;
+        bucket_ops[*slot] = (row.op, row.value);
         *slot += 1;
     }
-    let ap = Applied { rows, indexes, bucket_offsets, bucket_rows };
+    let ap = Applied { rows, indexes, bucket_offsets, bucket_rows, bucket_ops };
     let rows = &ap.rows;
 
     // 处理运行时异常转换。
@@ -601,7 +610,7 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
         faction.push((String::new(), all_factions));
     }
 
-    let co_idx: Vec<usize> = ap.idx(b!("WEAPON_DAMAGE_IF_VICTIM_PROC_ACTIVE")).to_vec();
+    let co_idx = ap.idx(b!("WEAPON_DAMAGE_IF_VICTIM_PROC_ACTIVE"));
     let mut damage_flat_base = 0.0;
     let mut scale_effects: Vec<Scale> = Vec::new();
     let mut melee_idx: Vec<usize> = ap.idx(b!("WEAPON_MELEE_DAMAGE")).to_vec();
@@ -634,7 +643,7 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
             Some((radius0, takes_mods, reads, effectiveness, adds)) => {
                 let mut radius = radius0;
                 if takes_mods {
-                    radius = combine(radius, &[&ap.ops(b!("WEAPON_EXPLOSION_RADIUS"))]);
+                    radius = combine(radius, &[ap.ops(b!("WEAPON_EXPLOSION_RADIUS"))]);
                 }
                 let considered = reads.unwrap_or(radius * effectiveness);
                 let lost = pmax(considered, 0.0) * 0.8;
@@ -670,7 +679,7 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
         fraction *= if total != 0.0 { pmax(total - excluded, 0.0) / total } else { 0.0 };
         gunco_fraction = Some(fraction);
     }
-    let victim_damage = combine(1.0, &[&ap.ops(b!("WEAPON_VICTIM_DAMAGE_AMOUNT"))]) - 1.0;
+    let victim_damage = combine(1.0, &[ap.ops(b!("WEAPON_VICTIM_DAMAGE_AMOUNT"))]) - 1.0;
     let co_fraction = prep.co_base_fraction * raw_base_total / pmax(raw_base_total + damage_flat_base, 1e-9);
     let mut base: Vec<(D, f64)> = prep.base.clone();
     let mut base_scaled = false;
@@ -688,9 +697,9 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
         unsupported.insert(code.clone());
         skipped.push(line.clone());
     }
-    let pre_idx: Vec<usize> = ap.idx(b!("WEAPON_PERCENT_BASE_DAMAGE_ADDED")).to_vec();
-    let post_idx: Vec<usize> = ap.idx(b!("WEAPON_PERCENT_BASE_DAMAGE_ADDED_POST_COALESCE")).to_vec();
-    let speed = pmax(0.0, combine(1.0, &[&ap.ops(b!("WEAPON_PROJECTILE_SPEED"))]));
+    let pre_idx = ap.idx(b!("WEAPON_PERCENT_BASE_DAMAGE_ADDED"));
+    let post_idx = ap.idx(b!("WEAPON_PERCENT_BASE_DAMAGE_ADDED_POST_COALESCE"));
+    let speed = pmax(0.0, combine(1.0, &[ap.ops(b!("WEAPON_PROJECTILE_SPEED"))]));
     let falloff_multiplier = match (prep.distance, prep.falloff) {
         (Some(distance), Some((start0, end0, minimum))) if base_total > 0.0 => {
             let (start, end) = if speed != 1.0 && prep.speed_falloff { (start0 * speed, end0 * speed) } else { (start0, end0) };
@@ -712,8 +721,8 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
     };
     let pellets = pmax(prep.innate_multishot, 1.0);
     let proc_ops = ap.ops(b!("WEAPON_PROC_CHANCE"));
-    let pellet_status = |chance: f64| combine(chance * pellets, &[&proc_ops]) / pellets;
-    let mut magazine = combine(prep.base_magazine, &[&ap.ops(b!("WEAPON_CLIP_MAX"))]);
+    let pellet_status = |chance: f64| combine(chance * pellets, &[proc_ops]) / pellets;
+    let mut magazine = combine(prep.base_magazine, &[ap.ops(b!("WEAPON_CLIP_MAX"))]);
     if prep.base_magazine > 0.0 && !prep.incarnon_form {
         // 四舍五入到整发，例如 Tonkor 的 1 × 1.55。
         magazine = pmax(1.0, (((magazine as f32) as f64) + 0.5).floor());
@@ -731,10 +740,10 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
         if !base.truthy() || speed_ops.is_empty() {
             return base;
         }
-        let scale = combine(1.0, &[&speed_ops]);
+        let scale = combine(1.0, &[speed_ops]);
         if scale > 0.0 { Num::F(base.f() / scale) } else { Num::F(RELOAD_NEVER_SECONDS) }
     };
-    let mut reload_time = divide(combine_num(reload_base, &[&ap.ops(b!("WEAPON_RELOAD_TIME"))]));
+    let mut reload_time = divide(combine_num(reload_base, &[ap.ops(b!("WEAPON_RELOAD_TIME"))]));
     if let Some((delay, regen, animation, partial)) = prep.battery {
         reload_time = Num::F(match animation {
             Some(animation) => pmax(divide(Num::F(animation)).f(), partial + magazine / regen),
@@ -764,14 +773,14 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
                 critchance = Num::F(if critchance.truthy() { critchance.f() } else { 0.0 } + bonus);
             }
             Some("WEAPON_CRIT_CHANCE") => {
-                let source = combine_num(critchance, &[&crit_ops]).f();
+                let source = combine_num(critchance, &[crit_ops]).f();
                 let bonus = pmin(r.runtime_threshold.unwrap_or(f64::NAN), pmax(0.0, source) * r.value);
                 per_pellet_proc += bonus;
             }
             _ => {}
         }
     }
-    let mut crit_chance = combine_num(critchance, &[&crit_ops]);
+    let mut crit_chance = combine_num(critchance, &[crit_ops]);
     let per_status_crit = pysum(ap.values(b!("WEAPON_CRIT_CHANCE_IF_VICTIM_PROC_ACTIVE")));
     if per_status_crit.truthy() {
         // Galariak Prime 按目标状态种数结算最终暴击率。
@@ -780,24 +789,25 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
     let fire_rate = if !ap.empty(b!("RUNTIME_LOCK_FIRE_RATE")) {
         prep.fire_rate
     } else {
-        combine_num(prep.fire_rate, &[&ap.ops(b!("WEAPON_FIRE_RATE"))])
+        combine_num(prep.fire_rate, &[ap.ops(b!("WEAPON_FIRE_RATE"))])
     };
-    let charge_rate = pmax(1e-9, combine(1.0, &[&ap.ops(b!("WEAPON_CHARGE_RATE"))]));
+    let charge_rate = pmax(1e-9, combine(1.0, &[ap.ops(b!("WEAPON_CHARGE_RATE"))]));
     let charge_fire_scale = if prep.charge_scales { pmax(fire_rate.f() / pmax(prep.fire_rate.f(), 1e-9), 1e-9) } else { 1.0 };
     let charge_seconds = prep.charge_seconds / (charge_fire_scale * charge_rate);
     let bow_draw = prep.bow_draw.map(|d| d / (charge_fire_scale * charge_rate));
-    let flat: Vec<f64> = ap.idx(b!("WEAPON_CRIT_DAMAGE")).iter().filter(|&&i| rows[i].op == OP_ADD || rows[i].op == OP_ADD_BASE)
-        .map(|&i| rows[i].value).collect();
+    let flat_crit_damage = pysum(ap.ops(b!("WEAPON_CRIT_DAMAGE")).iter()
+        .filter(|&&(op, _)| op == OP_ADD || op == OP_ADD_BASE)
+        .map(|&(_, value)| value));
     let relative: Vec<(u8, f64)> = ap.ops_where(b!("WEAPON_CRIT_DAMAGE"), |r| !(r.op == OP_ADD || r.op == OP_ADD_BASE));
-    let crit_base = prep.crit_multiplier.add(pysum(flat.iter().copied())).f();
+    let crit_base = prep.crit_multiplier.add(flat_crit_damage).f();
     let mut crit_multiplier = combine(quantize(crit_base), &[&relative]);
-    let anti = combine(0.0, &[&ap.ops(b!("WEAPON_CRIT_UNDER_PROC_THRESHOLD_MAX"))]);
+    let anti = combine(0.0, &[ap.ops(b!("WEAPON_CRIT_UNDER_PROC_THRESHOLD_MAX"))]);
     if anti > 0.0 && vsc < anti {
-        crit_multiplier += combine(0.0, &[&ap.ops(b!("WEAPON_CRIT_UNDER_PROC_THRESHOLD_BONUS"))]);
+        crit_multiplier += combine(0.0, &[ap.ops(b!("WEAPON_CRIT_UNDER_PROC_THRESHOLD_BONUS"))]);
     }
-    let low_threshold = if ap.empty(b!("WEAPON_LOW_CRIT_VALUE")) { None } else { Some(combine(0.0, &[&ap.ops(b!("WEAPON_LOW_CRIT_VALUE"))])) };
+    let low_threshold = if ap.empty(b!("WEAPON_LOW_CRIT_VALUE")) { None } else { Some(combine(0.0, &[ap.ops(b!("WEAPON_LOW_CRIT_VALUE"))])) };
     let mut low_bonus = if low_threshold.is_some() {
-        combine(quantize(combine(crit_base, &[&ap.ops(b!("WEAPON_LOW_CRIT_DAMAGE"))])), &[&relative])
+        combine(quantize(combine(crit_base, &[ap.ops(b!("WEAPON_LOW_CRIT_DAMAGE"))])), &[&relative])
             - combine(quantize(crit_base), &[&relative])
     } else {
         0.0
@@ -806,7 +816,7 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
     let mut multishot = if prep.native_ignore_fire_iterations || !ap.empty(b!("RUNTIME_LOCK_MULTISHOT")) {
         iterations
     } else {
-        pmax(0.0, combine(iterations, &[&ap.ops(b!("WEAPON_FIRE_ITERATIONS"))]))
+        pmax(0.0, combine(iterations, &[ap.ops(b!("WEAPON_FIRE_ITERATIONS"))]))
     };
     let continuous = prep.continuous;
     let mut pool_cost = 0.0;
@@ -815,7 +825,7 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
     let mut pool_factor = None;
     if !pool_ops.is_empty() {
         let source_base = psum(base.iter().map(|e| e.1));
-        pool_multiplier = if source_base != 0.0 { combine(source_base, &[&pool_ops]) / source_base } else { 1.0 };
+        pool_multiplier = if source_base != 0.0 { combine(source_base, &[pool_ops]) / source_base } else { 1.0 };
     }
     if !pool_ops.is_empty() && multishot > 1.0 {
         pool_cost = multishot - 1.0;
@@ -836,8 +846,8 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
             let factor = total / multishot;
             copy_factor = Some(factor);
             compression_mult *= factor;
-            let copy_chance = combine(copy_cc.unwrap_or(critchance).f(), &[&crit_ops]);
-            let copy_multiplier = combine(quantize(copy_cm.unwrap_or(prep.crit_multiplier.f()) + pysum(flat.iter().copied()).f()), &[&relative]);
+            let copy_chance = combine(copy_cc.unwrap_or(critchance).f(), &[crit_ops]);
+            let copy_multiplier = combine(quantize(copy_cm.unwrap_or(prep.crit_multiplier.f()) + flat_crit_damage.f()), &[&relative]);
             let cc = crit_chance.f();
             let blended = (cc + extra * share * copy_chance) / total;
             if blended > 0.0 {
@@ -850,9 +860,9 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
         }
     }
     // 近战伤害 MOD 会进入异常伤害基数。
+    let melee_ops: Vec<(u8, f64)> = melee_idx.iter().map(|&i| (rows[i].op, rows[i].value)).collect();
     let mut dot_scale = pmax(0.0, combine(1.0, &[&scale_ops]));
     if prep.melee {
-        let melee_ops: Vec<(u8, f64)> = melee_idx.iter().map(|&i| (rows[i].op, rows[i].value)).collect();
         dot_scale = pmax(0.0, co::combine(dot_scale, &[&melee_ops], Some(dot_scale)));
     }
     let mut dot_basis = elemental_base_total * dot_scale * compression_mult;
@@ -950,12 +960,11 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
         }
     }
     // 结算异况超量。
-    let co_ops: Vec<(u8, f64)> = co_idx.iter().map(|&i| (rows[i].op, rows[i].value)).collect();
-    let melee_ops: Vec<(u8, f64)> = melee_idx.iter().map(|&i| (rows[i].op, rows[i].value)).collect();
-    let slam_idx: Vec<usize> = ap.idx(b!("WEAPON_MELEE_SLAM_DAMAGE_BONUS")).to_vec();
+    let co_ops = ap.ops(b!("WEAPON_DAMAGE_IF_VICTIM_PROC_ACTIVE"));
+    let slam_idx = ap.idx(b!("WEAPON_MELEE_SLAM_DAMAGE_BONUS"));
     let spec = co::CoSpec {
         victim_status_count: vsc,
-        damage_scale_effects: scale_ops.clone(),
+        damage_scale_effects: scale_ops,
         ordinary_scale,
         compression_mult: spec_compression_mult,
         gunco_independent: prep.gunco_independent,
@@ -965,20 +974,20 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
         melee: prep.melee,
         melee_damage_effects: melee_ops,
         independent_slam_damage: prep.independent_slam_damage,
-        slam_effects: slam_idx.iter().map(|&i| (rows[i].op, rows[i].value)).collect(),
-        base: Dict(base.clone()),
+        slam_effects: ap.ops(b!("WEAPON_MELEE_SLAM_DAMAGE_BONUS")).to_vec(),
+        base: Dict(base),
         base_total,
         elemental_base_total,
         pre: pre_idx.iter().map(|&i| element_of(rows[i])).collect(),
         post: post_idx.iter().map(|&i| element_of(rows[i])).collect(),
-        innate: innate.clone(),
+        innate,
         pool_factor,
         copy_factor,
         orb: orb.map(|(e, s, p, a)| (e, s, p as f64, a)),
         final_damage: final_spec.as_ref().map(|(f, d)| (f.f(), d.clone())),
         frozen_factor,
     };
-    let codamage = co::co_damage(&spec, &co_ops, &el);
+    let codamage = co::co_damage(&spec, co_ops, el);
     let status_ops: Vec<(u8, f64)> = co_ops.iter().map(|&(op, v)| (op, v * vsc)).collect();
     let status_multiplier = combine(1.0, &[&status_ops]);
 
@@ -990,12 +999,12 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
         };
     let damage_types = codamage.damage_types;
     let effective_crit_multiplier = crit_eff;
-    let spread_multiplier = combine(1.0, &[&ap.ops(b!("WEAPON_SPREAD"))]);
-    let recoil_multiplier = combine(1.0, &[&ap.ops(b!("WEAPON_RECOIL"))]);
-    let ammo_max_multiplier = combine(1.0, &[&ap.ops(b!("WEAPON_AMMO_MAX"))]);
-    let headshot_bonus_multiplier = combine(1.0, &[&ap.ops(b!("WEAPON_HEADSHOT_MULTIPLIER"))]);
-    let proc_damage_multiplier = combine(1.0, &[&ap.ops(b!("WEAPON_PROC_DAMAGE"))]);
-    let proc_duration_multiplier = combine(1.0, &[&ap.ops(b!("WEAPON_PROC_TIME"))]);
+    let spread_multiplier = combine(1.0, &[ap.ops(b!("WEAPON_SPREAD"))]);
+    let recoil_multiplier = combine(1.0, &[ap.ops(b!("WEAPON_RECOIL"))]);
+    let ammo_max_multiplier = combine(1.0, &[ap.ops(b!("WEAPON_AMMO_MAX"))]);
+    let headshot_bonus_multiplier = combine(1.0, &[ap.ops(b!("WEAPON_HEADSHOT_MULTIPLIER"))]);
+    let proc_damage_multiplier = combine(1.0, &[ap.ops(b!("WEAPON_PROC_DAMAGE"))]);
+    let proc_duration_multiplier = combine(1.0, &[ap.ops(b!("WEAPON_PROC_TIME"))]);
     // `damage._typed_durations` 先应用通用时长效果，再应用特定异常的时长效果。
     let shared = ap.ops(b!("WEAPON_PROC_TIME"));
     let mut typed: Vec<(String, Vec<(u8, f64)>)> = Vec::new();
@@ -1007,7 +1016,7 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
             }
         }
     }
-    let durations = typed.into_iter().map(|(d, own)| (d, combine(1.0, &[&shared, &own]))).collect();
+    let durations = typed.into_iter().map(|(d, own)| (d, combine(1.0, &[shared, &own]))).collect();
     // `damage._typed_stack_caps` 按顺序累加各异常额外层数。
     let mut caps: Vec<(String, f64)> = Vec::new();
     for &i in ap.idx(b!("RUNTIME_TYPED_PROC_MAX_STACK")) {
@@ -1021,9 +1030,9 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
     let proc_duration_types = durations;
     let proc_max_stacks = caps;
     let status_condition_damage_multiplier = status_multiplier;
-    let initial_combo = combine(0.0, &[&ap.ops(b!("WEAPON_MELEE_COMBO_INITIAL_BONUS"))]);
-    let combo_duration = combine(if prep.melee { 5.0 } else { 0.0 }, &[&ap.ops(b!("WEAPON_MELEE_COMBO_DURATION_BONUS"))]);
-    let heavy_attack_efficiency = combine(0.0, &[&ap.ops(b!("WEAPON_MELEE_COMBO_USAGE_EFFICIENCY"))]);
+    let initial_combo = combine(0.0, &[ap.ops(b!("WEAPON_MELEE_COMBO_INITIAL_BONUS"))]);
+    let combo_duration = combine(if prep.melee { 5.0 } else { 0.0 }, &[ap.ops(b!("WEAPON_MELEE_COMBO_DURATION_BONUS"))]);
+    let heavy_attack_efficiency = combine(0.0, &[ap.ops(b!("WEAPON_MELEE_COMBO_USAGE_EFFICIENCY"))]);
     let combo_extra_chance = pysum(ap.values(b!("WEAPON_MELEE_COMBO_GAIN_EXTRA_CHANCE")));
     let combo_miss_chance = pysum(ap.values(b!("WEAPON_MELEE_COMBO_GAIN_MISS_CHANCE")));
     let heavy_charge_speed = pmax(0.05, 1.0 + pysum(ap.values(b!("WEAPON_MELEE_HEAVY_CHARGE_SPEED"))).f());
@@ -1032,9 +1041,9 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
     let nocrit_chance = if ap.empty(b!("WEAPON_NOCRIT_CHANCE")) {
         1.0
     } else {
-        pmin(1.0, pmax(0.0, combine(0.0, &[&ap.ops(b!("WEAPON_NOCRIT_CHANCE"))])))
+        pmin(1.0, pmax(0.0, combine(0.0, &[ap.ops(b!("WEAPON_NOCRIT_CHANCE"))])))
     };
-    let noncrit_damage_multiplier = 1.0 + pmax(0.0, combine(1.0, &[&ap.ops(b!("WEAPON_NOCRIT_DAMAGE"))]) - 1.0) * nocrit_chance;
+    let noncrit_damage_multiplier = 1.0 + pmax(0.0, combine(1.0, &[ap.ops(b!("WEAPON_NOCRIT_DAMAGE"))]) - 1.0) * nocrit_chance;
     let unsupported = unsupported.into_iter().collect();
     let mut seen = std::collections::HashSet::new();
     let unique = skipped.iter().filter(|s| seen.insert(s.as_str())).cloned().collect();
@@ -1049,9 +1058,9 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
     let independent_proc_chances = independent;
     let innate_types = prep.innate.iter().map(|(dtype, value)| (dtype.clone(), base_total * codamage.scale * value)).collect();
     let innate_damage_types = innate_types;
-    let double_crit_chance = pmax(combine(1.0, &[&ap.ops(b!("WEAPON_DOUBLE_CRIT_CHANCE"))]) - 1.0, 0.0);
-    let first_shot_damage_bonus = pmax(combine(1.0, &[&ap.ops(b!("WEAPON_INIT_DAMAGE_MOD"))]) - 1.0, 0.0);
-    let weakpoint_damage_bonus = pmax(combine(1.0, &[&ap.ops(b!("WEAPON_DAMAGE_WEAKPOINT"))]) - 1.0, 0.0);
+    let double_crit_chance = pmax(combine(1.0, &[ap.ops(b!("WEAPON_DOUBLE_CRIT_CHANCE"))]) - 1.0, 0.0);
+    let first_shot_damage_bonus = pmax(combine(1.0, &[ap.ops(b!("WEAPON_INIT_DAMAGE_MOD"))]) - 1.0, 0.0);
+    let weakpoint_damage_bonus = pmax(combine(1.0, &[ap.ops(b!("WEAPON_DAMAGE_WEAKPOINT"))]) - 1.0, 0.0);
     let wcc = b!("WEAPON_CRIT_CHANCE_WEAKPOINT");
     let body = b!("WEAPON_CRIT_CHANCE_BODY_PART");
     let weakpoint_crit_chance_bonus = pysum(ap.idx(wcc).iter().filter(|&&i| rows[i].op == OP_ADD).map(|&i| rows[i].value));
@@ -1063,25 +1072,24 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
     let base_crit_chance = combine_num(critchance, &[&ap.ops_where(b!("WEAPON_CRIT_CHANCE"), |r| r.op == OP_ADD_BASE || r.set_base)]);
     // 弹药效率上限为 75%，包括主要压缩在内的效果至少保留四分之一的基础消耗。
     let ammo_ops = ap.ops(b!("WEAPON_AMMO_CONSUME_RATE"));
-    let ammo_cost = pmax(0.0, combine(prep.ammo_cost, &[&ammo_ops])) * pmax(0.0, 1.0 - compression_ammo);
+    let ammo_cost = pmax(0.0, combine(prep.ammo_cost, &[ammo_ops])) * pmax(0.0, 1.0 - compression_ammo);
     // 无限弹药的 SET 0 直接设定消耗，不受效率下限约束。
     let ammo_set = ammo_ops.iter().any(|&(op, _)| op == co::SET);
     let ammo_cost = if ammo_set { ammo_cost } else { pmax(prep.ammo_cost * (1.0 - AMMO_EFFICIENCY_CAP), ammo_cost) };
-    let co_bucket = co_idx.into_iter().map(|i| ap.indexes[i]).collect();
+    let co_bucket = co_idx.iter().map(|&i| ap.indexes[i]).collect();
     let co_assumed_count = vsc;
     let radial_only = prep.radial_only;
     let ignore_headshot_bonus = prep.ignore_headshot_bonus;
-    let explosion_radius_multiplier = combine(1.0, &[&ap.ops(b!("WEAPON_EXPLOSION_RADIUS"))]);
+    let explosion_radius_multiplier = combine(1.0, &[ap.ops(b!("WEAPON_EXPLOSION_RADIUS"))]);
     let native_forced_procs = forced;
-    let incarnon_charge_multiplier = pmax(0.0, combine(1.0, &[&ap.ops(b!("WEAPON_ADD_CHARGE_COUNTER_MULTIPLIER"))]));
+    let incarnon_charge_multiplier = pmax(0.0, combine(1.0, &[ap.ops(b!("WEAPON_ADD_CHARGE_COUNTER_MULTIPLIER"))]));
     let low_crit_threshold = low_threshold;
     let low_crit_damage_base = low_threshold.map(|_| crit_multiplier);
     let low_crit_damage_bonus = low_bonus;
     let ammo_pool_multishot_cost = pool_cost;
     let ammo_pool_damage_bonus = if pool_ops.is_empty() { 0.0 } else { pool_multiplier - 1.0 };
-    let mut victim_crit: Vec<(u8, f64)> = crit_ops.clone();
-    victim_crit.extend(ap.ops(b!("WEAPON_VICTIM_CRIT_CHANCE")));
-    let victim_full_crit_chance = combine_num(critchance, &[&victim_crit]).sub(weapon_crit_chance);
+    let victim_full_crit_chance = combine_num(critchance, &[crit_ops, ap.ops(b!("WEAPON_VICTIM_CRIT_CHANCE"))])
+        .sub(weapon_crit_chance);
     let victim_cd = pysum(ap.values(b!("WEAPON_VICTIM_CRIT_DAMAGE")));
     let victim_full_crit_damage = (combine(quantize(crit_base + victim_cd.f()), &[&relative]) - combine(quantize(crit_base), &[&relative])) * shield_crit;
     let victim_low_health_multiplier = codamage.victim_low_health_multiplier;
@@ -1095,7 +1103,7 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
     let cold_stack_damage = if cold_forced != 0.0 { Num::F(0.0) } else { cold_rate };
     let base_damage_bracket = codamage.base_bracket;
     let frozen_damage_multiplier = if frozen_forced { 1.0 } else { 1.0 + frozen_bonus.f() };
-    let reflection_explosion_chance = pmin(1.0, pmax(0.0, combine(0.0, &[&ap.ops(b!("WEAPON_REFLECTION_EXPLOSION_CHANCE"))])));
+    let reflection_explosion_chance = pmin(1.0, pmax(0.0, combine(0.0, &[ap.ops(b!("WEAPON_REFLECTION_EXPLOSION_CHANCE"))])));
     let throw_damage_bonus = pysum(ap.values(b!("RUNTIME_THROW_DAMAGE")));
 
     let spec = need_spec.then(|| ModsSpecOutput {
@@ -1112,7 +1120,7 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
         melee: prep.melee,
         melee_effects: melee_idx.iter().map(|&i| ap.indexes[i]).collect(),
         slam_effects: slam_idx.iter().map(|&i| ap.indexes[i]).collect(),
-        base_scaled: base_scaled.then_some((Dict(base), base_total)),
+        base_scaled: base_scaled.then_some((spec.base, base_total)),
         elemental_base_total,
         pre: pre_idx.iter().map(|&i| ap.indexes[i]).collect(),
         post: post_idx.iter().map(|&i| ap.indexes[i]).collect(),

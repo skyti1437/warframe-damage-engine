@@ -25,7 +25,7 @@ impl Service {
         let catalog = catalog::build_for_service(&mut data)?;
         data.retain_runtime();
         let catalog_json = Arc::new(serde_json::to_vec(&catalog)?);
-        let sim_catalog = SimCatalog::from_catalog(catalog);
+        let sim_catalog = SimCatalog::from_catalog(catalog, &data);
         Ok(Self { data, sim_catalog, health_json, catalog_json, trait_matrix: Default::default(), analyze: Default::default() })
     }
 

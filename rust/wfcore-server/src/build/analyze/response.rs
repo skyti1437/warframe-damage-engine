@@ -266,7 +266,7 @@ pub(super) fn payload(context: ResultContext<'_, '_>) -> SimResult<Value> {
             "targetCalibrationStatus":calibration_status, "qualityCalibrated":!fast, "qualityCacheHit":false,
             "profile":profile, "bakeStaticsOnly":false},
     });
-    result.as_object_mut().unwrap().extend(json!({
+    result = super::super::super::merge(result, json!({
         "modelStatus":model_status, "targetStatus":calibration_status,
         "searchStatus":{"profile":profile, "metric":metric_name, "scope":"beam-and-hill-climb",
             "status":status, "work":work},
@@ -285,7 +285,7 @@ pub(super) fn payload(context: ResultContext<'_, '_>) -> SimResult<Value> {
         "disposition":input.disposition, "engineFingerprint":fingerprint["engineFingerprint"], "engineCacheVersion":26,
         "innateElement":req.weapon["innateElements"][0], "innateElementCandidates":rows(&meta["innateElementCandidates"]),
         "responseCache":"miss",
-    }).as_object().unwrap().clone());
+    }));
     if input.fields.get("exilus").is_some_and(|v| !v.is_null()) { result["exilus"] = (*exilus).clone(); }
     if let Some(timeline) = timeline { result["timeline"] = timeline; }
     if let Some(mechanics) = eval.data.weapon_mechanics_overrides["weapons"].get(text(&req.weapon["path"])).filter(|v| v.is_object()) {

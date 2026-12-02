@@ -193,13 +193,8 @@ impl<'a> Loadout<'a> {
         let mut occupied = HashSet::new();
         let mut assignments = Vec::new();
         let mut stacks = Map::new();
-        let mut shells = HashMap::new();
+        let shell_for = |set: &str| catalog.set_shells.get(set).map(|&i| &data.mods[i]);
         let mut set_pieces: Map<String, Value> = Map::new();
-        for raw in data.mods.values() {
-            let key = set_key(&raw["modSet"]);
-            if !key.is_empty() && !raw["setPieces"].is_null() && (raw["selectable"] == false ||
-                (!truth(&raw["selectable"]) && !truth(&raw["compatibility"]))) { shells.insert(key, raw); }
-        }
         for card in &cards {
             if !occupied.insert(card.slot) { return Err(format!("MOD 槽位 {} 被占用多次", card.slot)); }
             let raw = card.raw;
@@ -222,7 +217,7 @@ impl<'a> Loadout<'a> {
         }
         let mut clamp_notes = Vec::new();
         for (set, pieces) in &mut set_pieces {
-            if let Some(max) = shells.get(set).and_then(|v| v["setPieces"].as_u64()) {
+            if let Some(max) = shell_for(set).and_then(|v| v["setPieces"].as_u64()) {
                 let actual = pieces.as_u64().unwrap();
                 if actual > max {
                     clamp_notes.push(format!("{set}: setPieces clamped {actual}->{max}"));
@@ -257,7 +252,7 @@ impl<'a> Loadout<'a> {
             let mut card_skipped = Vec::new();
             let mut current = expand(raw, card.rank, req, &stacks, &mut card_skipped);
             if card.compatible {
-                if pieces >= 2 && shells.get(&set).is_none_or(|s| truth(&s["buffSet"])) {
+                if pieces >= 2 && shell_for(&set).is_none_or(|s| truth(&s["buffSet"])) {
                     let values = rows(&raw["modSetValues"]);
                     if !values.is_empty() {
                         let multiplier = 1.0 + num(&values[(pieces as usize - 2).min(values.len() - 1)]);
@@ -289,7 +284,7 @@ impl<'a> Loadout<'a> {
             }
         }
         for (key, count) in &set_pieces {
-            let Some(shell) = shells.get(key) else { continue; };
+            let Some(shell) = shell_for(key) else { continue; };
             let count = num(count);
             if count == 0.0 { continue; }
             if !truth(&shell["buffSet"]) {

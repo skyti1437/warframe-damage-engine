@@ -25,7 +25,8 @@ pub(super) struct Input<'a> {
     physical: bool,
     card: Riven,
     unsupported: Vec<String>,
-    fields: Map<String, Value>,
+    fields: &'a Map<String, Value>,
+    pub(super) weapon: &'a Value,
     cache: &'a Cache,
     timeline_seconds: Option<f64>,
 }
@@ -189,7 +190,7 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
             return Ok(result);
         }
     }
-    let input = Input { requested_target: target, disposition, rank, physical, card, unsupported, fields: fields.clone(), cache, timeline_seconds };
+    let input = Input { requested_target: target, disposition, rank, physical, card, unsupported, fields, weapon: &weapon, cache, timeline_seconds };
     let result = super::solve(data, catalog, &body, super::SolveMode::Analyze(&input))?;
     if !fields.get("_bakeStaticsOnly").is_some_and(truth) && result["searchWork"]["limited"] == 0 {
         cache.results.lock().unwrap().insert(key, result.clone(), 32);

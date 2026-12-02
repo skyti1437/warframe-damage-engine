@@ -1,9 +1,13 @@
 use super::SimResult;
+use super::cards::Card;
 use super::evaluate::{Evaluation, Evaluator, Metric};
 use super::request::Scope;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use indexmap::IndexMap;
+
+type Candidate = [usize; 8];
+const EMPTY_CANDIDATE: Candidate = [usize::MAX; 8];
 
 #[derive(Default)]
 pub(super) struct BeamMemo {
@@ -193,19 +197,17 @@ impl<'a> Search<'a> {
     }
 
     fn element_seed(&self, eval: &Evaluator<'_>, required: &[usize], part: &str, prefer: Preference) -> Option<usize> {
-        let mut options: Vec<_> = eval.cards.iter().enumerate().filter_map(|(i, card)| {
+        eval.cards.iter().enumerate().filter_map(|(i, card)| {
             if self.forbidden.contains(&i) || required.contains(&i) || !card.effects.iter().any(|e| {
                 e.dtype.as_deref() == Some(part) && (prefer == Preference::Proxy || e.upgrade == "WEAPON_PERCENT_BASE_DAMAGE_ADDED")
             }) { return None; }
             let value = card.effects.iter().filter(|e| e.dtype.as_deref() == Some(part)).map(|e| e.value).sum::<f64>();
             Some((i, value, card.drain))
-        }).collect();
-        options.sort_by(|a, b| match prefer {
+        }).min_by(|a, b| match prefer {
             Preference::Proxy => b.1.total_cmp(&a.1).then(b.0.cmp(&a.0)),
             Preference::Strength => b.1.total_cmp(&a.1).then(a.2.cmp(&b.2)).then(b.0.cmp(&a.0)),
             Preference::Drain => a.2.cmp(&b.2).then(b.1.total_cmp(&a.1)).then(a.0.cmp(&b.0)),
-        });
-        options.first().map(|v| v.0)
+        }).map(|v| v.0)
     }
 
     fn element_fallback(&self, eval: &Evaluator<'_>, seed: &[usize], settings: &Beam<'_>) -> SimResult<Evaluation> {
@@ -268,6 +270,7 @@ impl<'a> Search<'a> {
         }
         let slots = limit - base_fill;
         let score = |cards: &[usize]| eval.evaluate(cards, settings.metric, None, eval.fixed_exilus);
+        let score_only = |cards: &[usize]| eval.screen(cards, settings.metric);
         let eligible = |value: &Evaluation| -> SimResult<bool> {
             if let Some(element) = settings.element {
                 return eval.has_element(&value.cards, value.riven_slot, element);
@@ -284,6 +287,7 @@ impl<'a> Search<'a> {
         }
 
         let mut ranked = Vec::new();
+        let mut selected = required.to_vec();
         for (i, card) in eval.cards.iter().enumerate() {
             if self.forbidden.contains(&i) || required.contains(&i) { continue; }
             if let Some(duplicate) = card.raw["optimizerDuplicateOf"].as_str() {
@@ -291,9 +295,9 @@ impl<'a> Search<'a> {
                     continue;
                 }
             }
-            let mut selected = required.to_vec();
             selected.push(i);
-            if let Some(value) = eval.rank(&selected, settings.metric)? { ranked.push((i, value.score)); }
+            if let Some(value) = eval.rank(&selected, settings.metric)? { ranked.push((i, value)); }
+            selected.pop();
         }
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         let mut families = HashSet::new();
@@ -331,24 +335,29 @@ impl<'a> Search<'a> {
             if let Some(value) = score(&seeded)? { improve(&mut best, value, &eligible, 0.0)?; }
         }
 
-        let mut beam = vec![Vec::new()];
-        for _ in 0..slots {
+        let mut beam = vec![EMPTY_CANDIDATE];
+        let mut cards = EMPTY_CANDIDATE;
+        cards[..required.len()].copy_from_slice(required);
+        let mut cache = HashMap::new();
+        for depth in 0..slots {
             if eval.replay_options.expired(deadline) { break; }
-            let mut cache = HashMap::new();
-            let mut scored = Vec::new();
+            cache.clear();
+            let mut scored = Vec::with_capacity(beam.len() * pool.len());
+            let candidate_len = depth + 1;
+            let cards = &mut cards[..required.len() + candidate_len];
             'layer: for selection in &beam {
                 for &card in &pool {
-                    if selection.contains(&card) { continue; }
-                    let mut candidate = selection.clone();
-                    candidate.push(card);
-                    let mut key = candidate.clone();
-                    key.sort_unstable();
+                    if selection[..depth].contains(&card) { continue; }
+                    let mut candidate = *selection;
+                    candidate[depth] = card;
+                    let mut key = candidate;
+                    key[..candidate_len].sort_unstable();
                     let value = match cache.get(&key) {
                         Some(value) => *value,
                         None => {
                             if eval.replay_options.expired(deadline) { break 'layer; }
-                            let cards: Vec<_> = required.iter().chain(&candidate).copied().collect();
-                            let value = score(&cards)?.map(|v| v.score);
+                            cards[required.len()..].copy_from_slice(&candidate[..candidate_len]);
+                            let value = score_only(cards)?;
                             cache.insert(key, value);
                             value
                         }
@@ -360,14 +369,14 @@ impl<'a> Search<'a> {
             if scored.is_empty() { break; }
             if settings.element.is_none() {
                 if best.as_ref().is_none_or(|v| scored[0].1 > v.score) {
-                    let cards: Vec<_> = required.iter().chain(&scored[0].0).copied().collect();
-                    if let Some(value) = score(&cards)? { best = Some(value); }
+                    cards[required.len()..].copy_from_slice(&scored[0].0[..candidate_len]);
+                    if let Some(value) = score(cards)? { best = Some(value); }
                 }
             } else {
                 let mut exact = Vec::new();
-                for (selected, _) in survivors(eval, scored, settings.width + 1, settings.niche) {
-                    let cards: Vec<_> = required.iter().chain(&selected).copied().collect();
-                    if let Some(value) = score(&cards)? {
+                for (selected, _) in survivors(eval.cards, scored, candidate_len, settings.width + 1, settings.niche) {
+                    cards[required.len()..].copy_from_slice(&selected[..candidate_len]);
+                    if let Some(value) = score(cards)? {
                         exact.push((selected, value));
                     }
                 }
@@ -378,7 +387,8 @@ impl<'a> Search<'a> {
                     improve(&mut best, value, &eligible, 0.0)?;
                 }
             }
-            beam = survivors(eval, scored, settings.width, settings.niche).into_iter().map(|(row, _)| row).collect();
+            beam.clear();
+            beam.extend(survivors(eval.cards, scored, candidate_len, settings.width, settings.niche).map(|(row, _)| row));
         }
 
         let Some(mut best) = best else { return Ok(None); };
@@ -585,13 +595,13 @@ fn improve(best: &mut Option<Evaluation>, value: Evaluation, eligible: &impl Fn(
     Ok(())
 }
 
-fn survivors(eval: &Evaluator<'_>, scored: Vec<(Vec<usize>, f64)>, width: usize, niches: usize)
-    -> Vec<(Vec<usize>, f64)> {
+fn survivors<'a>(cards: &'a [Card<'_>], scored: Vec<(Candidate, f64)>, len: usize,
+    width: usize, niches: usize) -> impl Iterator<Item = (Candidate, f64)> + 'a {
     let mut counts = [0; 16];
-    scored.into_iter().enumerate().filter_map(|(index, row)| {
-        let mask = row.0.iter().fold(0, |mask, card| mask | eval.cards[*card].elemental as usize);
+    scored.into_iter().enumerate().filter_map(move |(index, row)| {
+        let mask = row.0[..len].iter().fold(0, |mask, card| mask | cards[*card].elemental as usize);
         if index >= width && counts[mask] >= niches { return None; }
         counts[mask] += 1;
         Some(row)
-    }).collect()
+    })
 }

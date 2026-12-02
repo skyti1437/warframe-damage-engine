@@ -94,9 +94,6 @@ impl Dict {
         let i = self.0.iter().position(|e| e.0 == d)?;
         Some(self.0.remove(i).1)
     }
-    pub(crate) fn contains(&self, d: D) -> bool {
-        self.0.iter().any(|e| e.0 == d)
-    }
     /// 保留数值非零的键值对。
     pub(crate) fn truthy(self) -> Dict {
         Dict(self.0.into_iter().filter(|e| e.1 != 0.0).collect())
@@ -115,7 +112,6 @@ pub type Element = (Option<D>, f64);
 pub fn apply_elements(scaled_base: &Dict, base_total: f64, pre: &[Element], post: &[Element], el: &Elements) -> Dict {
     let mut result = scaled_base.clone();
     let mut added = Dict::default();
-    let mut order: Vec<D> = Vec::new();
     for &(dtype, value) in pre {
         let Some(dtype) = dtype else {
             for i in 0..result.0.len() {
@@ -124,36 +120,27 @@ pub fn apply_elements(scaled_base: &Dict, base_total: f64, pre: &[Element], post
             }
             continue;
         };
-        if !added.contains(dtype) {
-            order.push(dtype);
-        }
         let bonus_base = if el.physical(dtype) { scaled_base.get_or(dtype, 0.0) } else { base_total };
         let prev = added.get_or(dtype, 0.0);
         added.set(dtype, prev + bonus_base * value);
     }
-    let keys: Vec<D> = added.0.iter().map(|e| e.0).collect();
-    for dtype in keys {
+    added.0.retain(|&(dtype, amount)| {
         if el.physical(dtype) {
-            let amount = added.pop(dtype).unwrap();
             let v = pmax(0.0, result.get_or(dtype, 0.0) + amount);
             result.set(dtype, v);
-            if let Some(i) = order.iter().position(|&d| d == dtype) {
-                order.remove(i);
-            }
+            return false;
         }
-    }
+        true
+    });
     for &dtype in el.base.iter() {
         let amount = result.pop(dtype).unwrap_or(0.0);
         if amount == 0.0 {
             continue;
         }
-        if !added.contains(dtype) {
-            order.push(dtype);
-        }
         let prev = added.get_or(dtype, 0.0);
         added.set(dtype, prev + amount);
     }
-    coalesce(&added, &order, &mut result, el);
+    coalesce(&added, &mut result, el);
     for &(dtype, value) in post {
         match dtype {
             None => {
@@ -173,24 +160,18 @@ pub fn apply_elements(scaled_base: &Dict, base_total: f64, pre: &[Element], post
 }
 
 /// 按 `damage._coalesce` 的顺序合并元素。
-fn coalesce(added: &Dict, order: &[D], result: &mut Dict, el: &Elements) {
-    let pending: Vec<D> = order.iter().copied().filter(|&d| added.contains(d)).collect();
-    let mut used = vec![false; pending.len()];
-    for i in 0..pending.len() {
-        let first = pending[i];
+fn coalesce(added: &Dict, result: &mut Dict, el: &Elements) {
+    let mut used = vec![false; added.0.len()];
+    for (i, &(first, first_amount)) in added.0.iter().enumerate() {
         if used[i] || !el.base(first) {
             continue;
         }
-        for j in (i + 1)..pending.len() {
-            if used[j] {
-                continue;
-            }
-            let second = pending[j];
-            if !el.base(second) {
+        for (j, &(second, second_amount)) in added.0.iter().enumerate().skip(i + 1) {
+            if used[j] || !el.base(second) {
                 continue;
             }
             if let Some(compound) = el.combo(first, second) {
-                let v = result.get_or(compound, 0.0) + added.get_or(first, 0.0) + added.get_or(second, 0.0);
+                let v = result.get_or(compound, 0.0) + first_amount + second_amount;
                 result.set(compound, v);
                 used[i] = true;
                 used[j] = true;
@@ -198,9 +179,9 @@ fn coalesce(added: &Dict, order: &[D], result: &mut Dict, el: &Elements) {
             }
         }
     }
-    for (i, &dtype) in pending.iter().enumerate() {
+    for (i, &(dtype, amount)) in added.0.iter().enumerate() {
         if !used[i] {
-            let v = result.get_or(dtype, 0.0) + added.get_or(dtype, 0.0);
+            let v = result.get_or(dtype, 0.0) + amount;
             result.set(dtype, v);
         }
     }

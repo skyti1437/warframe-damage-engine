@@ -5,7 +5,7 @@ use super::super::target::Defenses;
 use super::weapon::{Effect, Evolution, Weapon};
 use indexmap::IndexMap;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use wfcore_lib::{fx::FxHashMap, mods::ModdedFields, replay::Types, tables};
 use wfcore_lib::sustained::{sustained_status, SustainedInput};
@@ -73,6 +73,12 @@ pub(super) struct Panel {
 
 type LayoutKey = ([usize; 8], Option<usize>);
 
+struct LayoutScore {
+    cards: [usize; 8],
+    riven_slot: Option<usize>,
+    score: f64,
+}
+
 #[derive(Default)]
 pub(super) struct EventScores(RefCell<FxHashMap<LayoutKey, f64>>);
 
@@ -95,7 +101,7 @@ pub(super) struct Evaluator<'a> {
     pub evolution: &'a Evolution,
     pub external: &'a [Effect],
     pub capacity_limit: i64,
-    pub shells: &'a HashMap<String, &'a Value>,
+    pub shells: &'a HashMap<String, usize>,
     pub replay_options: ReplayOptions<'a>,
     pub event_scores: Option<&'a EventScores>,
 }
@@ -202,7 +208,8 @@ impl Evaluator<'_> {
             effects.extend_from_slice(self.external);
         }
         for (set, pieces) in counts {
-            let Some(shell) = self.shells.get(set) else { continue; };
+            let Some(&index) = self.shells.get(set) else { continue; };
+            let shell = &self.data.mods[index];
             let pieces = pieces.min(shell["setPieces"].as_u64().unwrap_or(u64::MAX) as usize);
             if shell["buffSet"] != true {
                 effects.extend(loadout::expand(shell, 0, self.req, &Map::new(), &mut skipped)
@@ -214,7 +221,7 @@ impl Evaluator<'_> {
         (effects, skipped)
     }
 
-    fn panel_fields(&self, req: &Request<'_>, effects: &[Effect], skipped: &[String],
+    pub(super) fn panel_fields(&self, req: &Request<'_>, effects: &[Effect], skipped: &[String],
         count: Option<usize>) -> SimResult<(ModdedFields, Value, usize)> {
         let weapon = if req.exported_mode_panel { Weapon::new(self.data, req) } else { self.weapon.with_request(req) };
         self.reduce_panel(&weapon, effects, skipped, count, true)
@@ -258,7 +265,7 @@ impl Evaluator<'_> {
         // A matrix search installs this cache only for a fixed request, Riven
         // and exilus. The ordered layout still controls elemental fusion.
         if let Some(cache) = self.event_scores.filter(|_| {
-            matches!(metric, Metric::Events) && element.is_none()
+            selected.len() <= 8 && matches!(metric, Metric::Events) && element.is_none()
                 && special.map(std::ptr::from_ref) == self.fixed_exilus.map(std::ptr::from_ref)
         }) {
             let mut layout = [usize::MAX; 8];
@@ -307,9 +314,8 @@ impl Evaluator<'_> {
                         damage_rate_multiplier: stance_damage, total: true,
                         magazine: fields.magazine, first_shot_bonus: fields.first_shot_damage_bonus })
                 } else {
-                    let (_, steady) = damage::status_and_steady(&fields, &core, &types, self.target, defenses, hit,
-                        &Vec::new(), stance_status, stance_damage);
-                    num(&steady["totalDps"])
+                    damage::steady_dps(&fields, &core, &types, self.target, defenses, hit, &Vec::new(),
+                        stance_status, stance_damage, None)
                 }
             }
             Metric::Panel(key) => {
@@ -325,52 +331,74 @@ impl Evaluator<'_> {
 
     pub fn evaluate(&self, selected: &[usize], metric: Metric<'_>, element: Option<&str>,
         special: Option<&Card<'_>>) -> SimResult<Option<Evaluation>> {
-        self.evaluate_layouts(selected, metric, element, special, true)
+        Ok(self.evaluate_layouts(selected, metric, element, special, true)?.map(|layout| Evaluation {
+            cards: layout.cards[..selected.len()].to_vec(), riven_slot: layout.riven_slot,
+            score: layout.score, capacity: self.capacity(selected),
+        }))
     }
 
-    pub fn rank(&self, selected: &[usize], metric: Metric<'_>) -> SimResult<Option<Evaluation>> {
-        self.evaluate_layouts(selected, metric, None, self.fixed_exilus, self.replay_options.evaluations.is_none())
+    pub fn rank(&self, selected: &[usize], metric: Metric<'_>) -> SimResult<Option<f64>> {
+        Ok(self.evaluate_layouts(selected, metric, None, self.fixed_exilus,
+            self.replay_options.evaluations.is_none())?.map(|layout| layout.score))
     }
 
     fn evaluate_layouts(&self, selected: &[usize], metric: Metric<'_>, element: Option<&str>,
-        special: Option<&Card<'_>>, check_families: bool) -> SimResult<Option<Evaluation>> {
+        special: Option<&Card<'_>>, check_families: bool) -> SimResult<Option<LayoutScore>> {
         if let Some(count) = self.replay_options.evaluations { count.set(count.get() + 1); }
-        if !(if check_families { self.can_equip(selected) } else { self.fits(selected) }) { return Ok(None); }
-        let mut best: Option<Evaluation> = None;
-        let riven_element = self.riven.map_or(0, |r| cards::elemental(&r.effects));
-        let slots: Vec<_> = selected.iter().enumerate().filter_map(|(i, card)|
-            (self.cards[*card].elemental != 0).then_some(i)).collect();
-        let mut positions = Vec::new();
-        if riven_element != 0 { positions.extend(slots.iter().copied().map(Some)); }
-        positions.push(self.riven.map(|_| selected.len()));
-        let mut seen = HashSet::new();
+        if selected.len() > 8 || !(if check_families { self.can_equip(selected) } else { self.fits(selected) }) {
+            return Ok(None);
+        }
+        let mut best: Option<LayoutScore> = None;
+        let (riven_element, riven_order) = self.riven.map_or((0, [0; 4]), |r| cards::element_order(&r.effects));
+        let mut slots = [0; 8];
+        let mut slot_count = 0;
+        for (i, &card) in selected.iter().enumerate() {
+            if self.cards[card].elemental != 0 {
+                slots[slot_count] = i;
+                slot_count += 1;
+            }
+        }
+        let slots = &slots[..slot_count];
+        let positions = slots.iter().copied().take(if riven_element == 0 { 0 } else { slot_count })
+            .map(Some).chain([self.riven.map(|_| selected.len())]);
+        let mut seen = [0u16; 16];
         let elements = |order: &[usize], position| {
-            let mut terms = Vec::with_capacity(4);
+            let mut first = 0u8;
+            let mut rest = 0u8;
             for (slot, card) in order.iter().map(|i| Some(*i)).chain([None]).enumerate() {
                 if position == Some(slot) {
-                    if let Some(riven) = self.riven { append_elements(&riven.effects, &mut terms); }
+                    append_elements(&riven_order, &mut first, &mut rest);
                 }
-                if let Some(card) = card { append_elements(&self.cards[card].effects, &mut terms); }
+                if let Some(card) = card { append_elements(&self.cards[card].element_order, &mut first, &mut rest); }
             }
-            (terms.iter().take(2).fold(0u8, |a, b| a | *b), terms.iter().skip(2).fold(0u8, |a, b| a | *b))
+            (first, rest)
         };
         for position in positions {
-            let mut try_order = |order: &[usize]| -> SimResult<()> {
-                if !seen.insert(elements(order, position)) { return Ok(()); }
+            let original_elements = elements(selected, position);
+            let mut try_order = |order: &[usize], (first, rest): (u8, u8)| -> SimResult<()> {
+                let signatures = &mut seen[first as usize];
+                let bit = 1 << rest;
+                if *signatures & bit != 0 { return Ok(()); }
+                *signatures |= bit;
                 if let Some(score) = self.score(order, position, special, metric, element)? {
                     if best.as_ref().is_none_or(|value| score > value.score) {
-                        best = Some(Evaluation { cards: order.to_vec(), riven_slot: position, score, capacity: self.capacity(order) });
+                        let mut cards = [0; 8];
+                        cards[..order.len()].copy_from_slice(order);
+                        best = Some(LayoutScore { cards, riven_slot: position, score });
                     }
                 }
                 Ok(())
             };
-            try_order(selected)?;
-            if slots.len() >= if position.is_some() { 2 } else { 3 } && elements(selected, position).1 != 0 {
-                let mut permutation: Vec<_> = (0..slots.len()).collect();
-                let mut order = selected.to_vec();
-                while next_permutation(&mut permutation) {
-                    for (slot, index) in slots.iter().zip(&permutation) { order[*slot] = selected[slots[*index]]; }
-                    try_order(&order)?;
+            try_order(selected, original_elements)?;
+            if slots.len() >= if position.is_some() { 2 } else { 3 } && original_elements.1 != 0 {
+                let mut permutation = [0, 1, 2, 3, 4, 5, 6, 7];
+                let permutation = &mut permutation[..slot_count];
+                let mut order = [0; 8];
+                let order = &mut order[..selected.len()];
+                order.copy_from_slice(selected);
+                while next_permutation(permutation) {
+                    for (slot, index) in slots.iter().zip(permutation.iter()) { order[*slot] = selected[slots[*index]]; }
+                    try_order(order, elements(order, position))?;
                 }
             }
         }
@@ -378,7 +406,7 @@ impl Evaluator<'_> {
     }
 
     pub fn screen(&self, selected: &[usize], metric: Metric<'_>) -> SimResult<Option<f64>> {
-        self.evaluate(selected, metric, None, self.fixed_exilus).map(|value| value.map(|v| v.score))
+        Ok(self.evaluate_layouts(selected, metric, None, self.fixed_exilus, true)?.map(|layout| layout.score))
     }
 
     pub fn fixed(&self, selected: &[usize], slot: Option<usize>, metric: Metric<'_>,
@@ -397,11 +425,15 @@ fn damage_amount(fields: &ModdedFields, name: &str) -> f64 {
     }).unwrap_or(0.0)
 }
 
-fn append_elements(effects: &[Effect], elements: &mut Vec<u8>) {
-    for effect in effects.iter().filter(|effect| effect.value > 0.0) {
-        if let Some(index) = cards::ELEMENTS.iter().position(|key| effect.dtype.as_deref() == Some(key)) {
-            let bit = 1 << index;
-            if !elements.contains(&bit) { elements.push(bit); }
+fn append_elements(order: &[u8; 4], first: &mut u8, rest: &mut u8) {
+    for &bit in order {
+        if bit == 0 { break; }
+        if (*first | *rest) & bit == 0 {
+            if first.count_ones() < 2 {
+                *first |= bit;
+            } else {
+                *rest |= bit;
+            }
         }
     }
 }
