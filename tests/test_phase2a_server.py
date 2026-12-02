@@ -205,7 +205,7 @@ class Phase2aServerTests(unittest.TestCase):
         start = time.perf_counter()
         script = "import app, sys; print('ready', flush=True); sys.stdin.read()"
         with running([sys.executable, "-B", "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as process:
-            self.assertEqual(process.stdout.readline(), b"ready\n")
+            self.assertEqual(process.stdout.readline().rstrip(b"\r\n"), b"ready")
             report_profile("Python 目录就绪（CLI）", time.perf_counter() - start, rss_mib(process.pid))
             process.communicate(timeout=TIMEOUT)
             self.assertEqual(process.returncode, 0)

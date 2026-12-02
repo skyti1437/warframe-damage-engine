@@ -1,0 +1,2 @@
+# The runtime fingerprint includes the exact bytes of the embedded rules.
+rust/wfcore-server/compat/*.json text eol=lf

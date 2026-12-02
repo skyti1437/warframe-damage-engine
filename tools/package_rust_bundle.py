@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import platform
 import re
@@ -14,7 +15,7 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PLATFORMS = ("darwin-arm64", "linux-x86_64", "linux-arm64")
+PLATFORMS = ("darwin-arm64", "linux-x86_64", "linux-arm64", "windows-x86_64")
 BINARY = "wfcore-server"
 RUNTIME = "rust-standalone"
 LEGACY_FINGERPRINT = "535ed49f5a51149d"
@@ -24,7 +25,6 @@ DATA_VERSION = "2026.08.13.13.24"
 UPSTREAM = "d62e4ae56387e241d512dcf9176f3bfd3d426de7"
 LEGACY_BUNDLE = ROOT / "downloads" / "portable-runtime-mac-arm64.zip"
 INCARNON_DEFAULTS = f"data/export/{DATA_VERSION}/incarnon_defaults.json"
-LOCAL_FILES = ("LICENSE", "THIRD_PARTY_NOTICES.md", INCARNON_DEFAULTS, BINARY)
 MANIFEST = "manifest.json"
 ZIP_TIMESTAMP = (2026, 8, 13, 0, 0, 0)
 LOCAL_BUILD_PATH = re.compile(
@@ -98,8 +98,16 @@ def json_bytes(document):
     return (json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
-def file_mode(name):
-    return 0o755 if name == BINARY else 0o644
+def binary_name_for(target: str) -> str:
+    return BINARY + ".exe" if target.startswith("windows-") else BINARY
+
+
+def local_files_for(target: str):
+    return ("LICENSE", "THIRD_PARTY_NOTICES.md", INCARNON_DEFAULTS, binary_name_for(target))
+
+
+def file_mode(name, target):
+    return 0o755 if name == binary_name_for(target) else 0o644
 
 
 def write_bundle(output, binary, target):
@@ -110,7 +118,8 @@ def write_bundle(output, binary, target):
         require_sha256(name, file_sha256(ROOT / name), frozen[name])
         files[name] = frozen[name]
 
-    payload = {name: (binary if name == BINARY else ROOT / name).read_bytes() for name in LOCAL_FILES}
+    binary_name = binary_name_for(target)
+    payload = {name: (binary if name == binary_name else ROOT / name).read_bytes() for name in local_files_for(target)}
     for name, raw in payload.items():
         safe_relative(name)
         require_clean_payload(name, raw)
@@ -118,7 +127,7 @@ def write_bundle(output, binary, target):
     require_sha256(INCARNON_DEFAULTS, files[INCARNON_DEFAULTS], frozen[INCARNON_DEFAULTS])
     manifest = {
         "runtime": RUNTIME,
-        "binary": BINARY,
+        "binary": binary_name,
         "platform": target,
         "fingerprint": FINGERPRINT,
         "runtimeDigest": RUNTIME_DIGEST,
@@ -132,25 +141,28 @@ def write_bundle(output, binary, target):
         for name, raw in sorted(payload.items()):
             entry = zipfile.ZipInfo(name, ZIP_TIMESTAMP)
             entry.create_system = 3
-            entry.external_attr = (stat.S_IFREG | file_mode(name)) << 16
+            entry.external_attr = (stat.S_IFREG | file_mode(name, target)) << 16
             archive.writestr(entry, raw, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
     return manifest
 
 
 def verify_bundle(output, expected_manifest):
+    target = expected_manifest["platform"]
+    binary_name = binary_name_for(target)
     with tempfile.TemporaryDirectory(prefix="wfcore-verify-") as directory:
-        root = Path(directory)
+        root = Path(directory).resolve()
         with zipfile.ZipFile(output) as archive:
             members = archive.infolist()
-            if [member.filename for member in members] != sorted((*LOCAL_FILES, MANIFEST)):
+            if [member.filename for member in members] != sorted((*local_files_for(target), MANIFEST)):
                 raise ValueError("运行包的 ZIP 条目不符")
             manifest = json.loads(archive.read(MANIFEST))
-            if manifest != expected_manifest:
+            if manifest != expected_manifest or manifest["binary"] != binary_name:
                 raise ValueError("运行包 manifest.json 不符")
             for member in members:
                 name = member.filename
                 dest = root / safe_relative(name)
-                if member.external_attr >> 16 != (stat.S_IFREG | file_mode(name)):
+                mode = file_mode(name, target)
+                if member.external_attr >> 16 != (stat.S_IFREG | mode):
                     raise ValueError(f"运行包的文件类型或权限不符：{name}")
                 raw = archive.read(member)
                 require_clean_payload(name, raw)
@@ -158,7 +170,8 @@ def verify_bundle(output, expected_manifest):
                     require_sha256(name, hashlib.sha256(raw).hexdigest(), manifest["files"][name])
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(raw)
-                dest.chmod(file_mode(name))
+                if os.name != "nt":
+                    dest.chmod(mode)
 
         for name in manifest["upstreamFiles"]:
             path = safe_relative(name)
@@ -167,7 +180,7 @@ def verify_bundle(output, expected_manifest):
             shutil.copyfile(ROOT / path, dest)
             require_sha256(name, file_sha256(dest), manifest["files"][name])
 
-        probe = subprocess.run([f"./{BINARY}", "--probe"], cwd=root, capture_output=True, text=True, timeout=60)
+        probe = subprocess.run([str(root / binary_name), "--probe"], cwd=root, capture_output=True, encoding="utf-8", timeout=60)
         if probe.returncode != 0:
             raise ValueError(f"wfcore-server --probe 退出码 {probe.returncode}：{probe.stderr.strip()}")
         health = json.loads(probe.stdout)
@@ -179,7 +192,7 @@ def verify_bundle(output, expected_manifest):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", choices=PLATFORMS, help="目标平台，默认按本机推断")
-    parser.add_argument("--binary", type=Path, default=ROOT / "rust/target/release" / BINARY)
+    parser.add_argument("--binary", type=Path)
     parser.add_argument("--output", type=Path, help="ZIP 输出路径，默认在临时目录创建")
     parser.add_argument("--metadata-out", type=Path, help="可选的产物元数据 JSON 路径")
     parser.add_argument("--verify", action="store_true", help="隔离解包、补齐并校验数据，运行本机 --probe")
@@ -192,17 +205,18 @@ def main():
     if args.verify and target != host:
         parser.error(f"--verify 仅能在目标平台上执行（目标 {target}，本机 {host}）")
 
+    binary = args.binary or ROOT / "rust/target/release" / binary_name_for(target)
     try:
         output = args.output or Path(tempfile.mkdtemp(prefix="portable-rust-")) / f"portable-rust-{target}.zip"
         destinations = [output, args.metadata_out] if args.metadata_out is not None else [output]
         resolved = {path.resolve() for path in destinations}
-        if len(resolved) != len(destinations) or args.binary.resolve() in resolved:
+        if len(resolved) != len(destinations) or binary.resolve() in resolved:
             raise ValueError("ZIP、元数据和输入二进制必须使用不同路径")
 
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".package-rust-", dir=output.parent) as staging:
             staged = Path(staging) / output.name
-            manifest = write_bundle(staged, args.binary, target)
+            manifest = write_bundle(staged, binary, target)
             if args.verify:
                 verify_bundle(staged, manifest)
             metadata = {key: value for key, value in manifest.items() if key not in {"files", "upstreamFiles"}}

@@ -12,7 +12,7 @@ from pathlib import Path
 WORKSPACE = Path(__file__).resolve().parents[1] / "rust"
 
 
-def release_build_environment(env: dict[str, str], target: Path) -> dict[str, str]:
+def release_build_environment(env: dict[str, str], target: Path, *, static_crt: bool = False) -> dict[str, str]:
     """把构建机路径归一化，保留调用方指定的其他 Rust 编译参数。"""
     env = env.copy()
     encoded = env.get("CARGO_ENCODED_RUSTFLAGS")
@@ -22,26 +22,38 @@ def release_build_environment(env: dict[str, str], target: Path) -> dict[str, st
         else env.get("RUSTFLAGS", "").split()
     )
     home = Path.home()
-    roots = (
-        (home, "/build/user-data"),
-        (Path("/tmp"), "/build/temp"),
+    roots = [(home, "/build/user-data")]
+    if os.name != "nt":
+        roots.append((Path("/tmp"), "/build/temp"))
+    for key, replacement in (("USERPROFILE", "/build/user-data"), ("TEMP", "/build/temp"), ("TMP", "/build/temp")):
+        if env.get(key) and Path(env[key]).is_absolute():
+            roots.append((Path(env[key]), replacement))
+    roots.extend((
         (Path(tempfile.gettempdir()), "/build/temp"),
         (Path(env.get("CARGO_HOME") or home / ".cargo"), "/cargo"),
         (Path(env.get("RUSTUP_HOME") or home / ".rustup"), "/rustup"),
         (WORKSPACE.parent, "/src/warframe-damage-engine"),
         (target, "/build/target"),
-    )
+    ))
     remaps = {
         str(prefix): replacement
         for root, replacement in roots
         for prefix in (root.absolute(), root.resolve())
         if prefix != Path(prefix.anchor)
     }
+    if os.name == "nt":
+        # Rust 的 canonicalize 可能保留 Windows 扩展路径前缀。
+        for root, replacement in list(remaps.items()):
+            if not root.startswith("\\\\?\\"):
+                absolute = "UNC\\" + root[2:] if root.startswith("\\\\") else root
+                remaps["\\\\?\\" + absolute] = replacement
     # rustc 采用最后一个匹配前缀，具体路径需覆盖父路径。
     rustflags.extend(
         f"--remap-path-prefix={root}={remaps[root]}"
         for root in sorted(remaps, key=len)
     )
+    if static_crt:
+        rustflags.extend(("-C", "target-feature=+crt-static"))
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(rustflags)
     return env
 
@@ -82,20 +94,21 @@ def main() -> int:
         flags.append("--offline")
     env = os.environ.copy()
     env.setdefault("CARGO_BUILD_JOBS", "4")
-    if not args.debug:
-        env = release_build_environment(env, target)
     profile_dir = target / (args.target or "") / ("debug" if args.debug else "release")
 
     if not args.py_only:
+        windows = "windows" in args.target if args.target else os.name == "nt"
+        server_env = env if args.debug else release_build_environment(env, target, static_crt=windows)
         command = [cargo, "build", "-p", "wfcore-server", "--bin", "wfcore-server", *flags]
-        build = subprocess.run(command, cwd=WORKSPACE, env=env, stderr=subprocess.STDOUT)
+        build = subprocess.run(command, cwd=WORKSPACE, env=server_env, stderr=subprocess.STDOUT)
         if build.returncode:
             return build.returncode
-        windows = "windows" in args.target if args.target else os.name == "nt"
         server = profile_dir / ("wfcore-server.exe" if windows else "wfcore-server")
         print(f"已构建 {server}")
 
     if not args.server_only:
+        if not args.debug:
+            env = release_build_environment(env, target)
         command = [cargo, "rustc", "-p", "wfcore-py", "--lib", *flags]
         if sys.platform == "darwin":
             command.extend(["--", "-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"])

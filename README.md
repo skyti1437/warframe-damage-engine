@@ -4,7 +4,7 @@
 
 ## 安装
 
-纯 Rust 独立版支持 **Linux x86_64、Linux arm64 与 macOS arm64**，运行服务无需 Python。按平台下载 ZIP，核对 SHA-256，再按独立服务运行说明补齐 42 个冻结数据文件并执行 `./wfcore-server --probe`。[三端运行包](downloads/) · [发行清单](release-rust.json) · [SHA-256](downloads/SHA256SUMS) · [独立服务运行说明](rust/wfcore-server/README.md) · [源码构建](BUILD.md)
+纯 Rust 独立版可为 **Linux x86_64、Linux arm64、macOS arm64 和 Windows x86_64** 构建运行包，运行服务无需 Python。已发布的 ZIP 和 SHA-256 见发行清单，Windows x86_64 可按独立服务运行说明从源码构建。安装时补齐 42 个冻结数据文件，Unix 上执行 `./wfcore-server --probe`，Windows PowerShell 中执行 `.\wfcore-server.exe --probe`。[已发布运行包](downloads/) · [发行清单](release-rust.json) · [SHA-256](downloads/SHA256SUMS) · [独立服务运行说明](rust/wfcore-server/README.md) · [源码构建](BUILD.md)
 
 现行 AstrBot 插件运维面板的「下载并部署」仍使用指纹 `535ed49f5a51149d` 的固定安装包。内置估算模式使用插件本地资料。[插件当前使用的引擎标签](https://github.com/skyti1437/warframe-damage-engine/tree/portable-rust-535ed49f5a51149d) · [旧版 Python 3.12 清单](release.json)
 
