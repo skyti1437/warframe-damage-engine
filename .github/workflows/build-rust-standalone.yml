@@ -1,0 +1,203 @@
+name: Build Rust standalone bundles
+
+'on':
+  workflow_dispatch:
+  push:
+    tags:
+      - 'portable-rust-*'
+  pull_request:
+    paths:
+      - 'rust/**'
+      - '.gitattributes'
+      - 'tools/build_rust_workspace.py'
+      - 'tools/package_rust_bundle.py'
+      - 'tools/summarize_rust_release.py'
+      - 'tests/test_phase4a_packaging.py'
+      - 'tests/test_phase2a_server.py'
+      - '.github/workflows/build-rust-standalone.yml'
+      - 'docs/workflows/build-rust-standalone.yml'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # GitHub retired macos-14 in November 2026. Keep 14.0 as the deployment target.
+          - platform: darwin-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            binary_ext: ''
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            binary_ext: ''
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            binary_ext: ''
+          - platform: windows-x86_64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            binary_ext: '.exe'
+    env:
+      PYTHONUTF8: '1'
+      PLATFORM: ${{ matrix.platform }}
+      TARGET: ${{ matrix.target }}
+      BINARY: rust/target/${{ matrix.target }}/release/wfcore-server${{ matrix.binary_ext }}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install Rust target
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add --toolchain stable "$TARGET"
+
+      - name: Install native musl linker
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          case "$TARGET" in
+            x86_64-unknown-linux-musl) echo 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc' ;;
+            aarch64-unknown-linux-musl) echo 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc' ;;
+          esac >> "$GITHUB_ENV"
+
+      - name: Restore and check frozen data inputs
+        run: |
+          python - <<'PY'
+          import subprocess
+          import zipfile
+          from urllib.parse import quote
+          from tools.package_rust_bundle import (
+              INCARNON_DEFAULTS, LEGACY_BUNDLE, ROOT, UPSTREAM,
+              file_sha256, frozen_data_hashes, require_sha256,
+          )
+
+          base = f"https://raw.githubusercontent.com/superexboom/warframe-weapon-loadout-build/{UPSTREAM}"
+          with zipfile.ZipFile(LEGACY_BUNDLE) as legacy:
+              for name, expected in frozen_data_hashes().items():
+                  destination = ROOT / name
+                  destination.parent.mkdir(parents=True, exist_ok=True)
+                  if name == INCARNON_DEFAULTS:
+                      destination.write_bytes(legacy.read(name))
+                  else:
+                      subprocess.run([
+                          "curl", "--fail", "--location", "--silent", "--show-error", "--retry", "3",
+                          "--connect-timeout", "15", "--max-time", "120", "--output", str(destination),
+                          f"{base}/{quote(name)}",
+                      ], check=True)
+                  require_sha256(name, file_sha256(destination), expected)
+          PY
+
+      - name: Test Rust workspace
+        run: cargo +stable test --manifest-path rust/Cargo.toml -p wfcore-lib -p wfcore-server --locked
+
+      - name: Build release binary
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            export MACOSX_DEPLOYMENT_TARGET=14.0
+          fi
+          RUSTUP_TOOLCHAIN=stable python tools/build_rust_workspace.py --release --server-only --target "$TARGET"
+
+      - name: Verify executable and linkage
+        run: |
+          export LC_ALL=C
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            file "$BINARY"
+            [[ "$(lipo -archs "$BINARY")" == arm64 ]]
+            otool -L "$BINARY"
+            [[ "$(otool -L "$BINARY" | awk 'NR > 1 {print $1}')" == /usr/lib/libSystem.B.dylib ]]
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            python - <<'PY'
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
+          dumpbins = subprocess.check_output([
+              vswhere, "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+              "-find", r"VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe", "-utf8",
+          ], encoding="utf-8-sig").splitlines()
+          if not dumpbins:
+              raise SystemExit("MSVC x64 dumpbin.exe was not found")
+          report = subprocess.check_output(
+              [dumpbins[0], "/headers", "/dependents", os.environ["BINARY"]],
+              env=dict(os.environ, VSLANG="1033"), errors="replace",
+          )
+          if not all(field in report for field in ("File Type: EXECUTABLE IMAGE", "8664 machine (x64)", "(PE32+)")):
+              raise SystemExit("Expected an x86-64 PE32+ executable")
+          imports = re.findall(r"^\s*(\S+\.dll)\s*$", report, re.IGNORECASE | re.MULTILINE)
+          print("Imported DLLs:", ", ".join(imports))
+          if not imports or any(re.match(r"vcruntime|msvcp|msvcr|ucrtbase|api-ms-win-crt-", dll, re.I) for dll in imports):
+              raise SystemExit("Missing import table or dynamically linked CRT")
+          system32 = Path(os.environ["SystemRoot"]) / "System32"
+          for dll in imports:
+              if not dll.lower().startswith(("api-ms-win-", "ext-ms-win-")) and not (system32 / dll).is_file():
+                  raise SystemExit(f"Unexpected non-system dependency: {dll}")
+          PY
+          else
+            description=$(file "$BINARY")
+            echo "$description"
+            [[ "$description" == *"statically linked"* || "$description" == *"static-pie linked"* ]]
+            dependencies=$(ldd "$BINARY" 2>&1) || true
+            echo "$dependencies"
+            [[ "$dependencies" == *"not a dynamic executable"* || "$dependencies" == *"statically linked"* ]]
+          fi
+
+      - name: Package and probe
+        run: |
+          python tools/package_rust_bundle.py --platform "$PLATFORM" --binary "$BINARY" \
+            --output "artifacts/portable-rust-$PLATFORM.zip" --metadata-out artifacts/metadata.json --verify
+
+      - name: Verify isolated install and six endpoints
+        run: WFCORE_SERVER_BINARY="$BINARY" python -m unittest tests.test_phase4a_packaging -v
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-rust-${{ matrix.platform }}
+          path: |
+            artifacts/portable-rust-${{ matrix.platform }}.zip
+            artifacts/metadata.json
+          if-no-files-found: error
+
+  summarize:
+    name: Assemble candidate release metadata
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: tools
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: portable-rust-*
+          path: artifacts
+
+      - name: Validate and merge the four platform manifests
+        run: python3 -m tools.summarize_rust_release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-rust
+          path: release-rust.json
+          if-no-files-found: error
