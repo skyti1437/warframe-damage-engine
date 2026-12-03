@@ -71,7 +71,7 @@ impl<'a> Card<'a> {
 }
 
 pub(super) fn candidates<'a>(data: &'a EngineData, catalog: &SimCatalog, req: &Request<'_>,
-    weapon_type: &str, route: Option<&str>, fixed_exilus: Option<&Card<'_>>, analysis: bool) -> (Vec<Card<'a>>, usize) {
+    weapon_type: &str, route: Option<&str>, fixed_exilus: Option<&Card<'_>>, analysis: bool) -> SimResult<(Vec<Card<'a>>, usize)> {
     let mut pool = Vec::new();
     let mut rejected = 0;
     let tree = &data.mechanics["melee-mechanics"]["weapons"][req.weapon["meleePath"].as_str()
@@ -80,6 +80,7 @@ pub(super) fn candidates<'a>(data: &'a EngineData, catalog: &SimCatalog, req: &R
         || text(tree).ends_with("/HammerMeleeTree");
     let reserve_reach = weapon_type == "melee" && !truth(&req.weapon["isExalted"]) && route != Some("glaive") && !hammer;
     for raw in data.mods.values() {
+        req.budget.check()?;
         let path = text(&raw["path"]);
         if analysis && matches!(path, "/Lotus/Upgrades/Mods/Rifle/Expert/SniperReloadDamageModExpert"
             | "/Lotus/Upgrades/Mods/Melee/WeaponMeleeDamageOnHeavyKillMod") { continue; }
@@ -103,7 +104,7 @@ pub(super) fn candidates<'a>(data: &'a EngineData, catalog: &SimCatalog, req: &R
         }
     }
     pool.sort_by_key(|c| c.path);
-    (pool, rejected)
+    Ok((pool, rejected))
 }
 
 pub(super) struct Riven {

@@ -361,6 +361,9 @@ where
             );
         }
 
+        if upgrade.is_none() && self.status_code.0 >= 200 {
+            self.headers.push(Header::from_bytes("Connection", "close").unwrap());
+        }
         // handling upgrade
         if let Some(upgrade) = upgrade {
             self.headers.insert(

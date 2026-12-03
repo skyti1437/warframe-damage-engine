@@ -14,7 +14,8 @@ const SERRATION: &str = "/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod";
 #[derive(Default)]
 pub(crate) struct Cache(Mutex<VecDeque<(String, Value)>>);
 
-pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, cache: &Cache) -> SimResult<Value> {
+pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, cache: &Cache, budget: &crate::budget::ComputeBudget) -> SimResult<Value> {
+    budget.check()?;
     let roll = match fields.get("roll") {
         None => "both",
         Some(Value::String(value)) if matches!(value.as_str(), "3+1-" | "2+1-" | "both") => value,
@@ -68,7 +69,8 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
         })
     };
     let mut result = if let Some(value) = cached { value } else {
-        let value = super::solve(data, catalog, &body, super::SolveMode::TraitMatrix)?;
+        let value = super::solve(data, catalog, &body, super::SolveMode::TraitMatrix, budget)?;
+        budget.check()?;
         let mut entries = cache.0.lock().unwrap();
         if let Some(index) = entries.iter().position(|(existing, _)| *existing == key) { entries.remove(index); }
         entries.push_back((key, value.clone()));
@@ -191,7 +193,7 @@ pub(super) fn calculate(eval: &Evaluator<'_>, best: &Evaluation, special: Option
 
 fn reference(eval: &Evaluator<'_>, best: &Evaluation, special: Option<&Card<'_>>, catalog: &SimCatalog,
     result: &Value) -> SimResult<(Value, Vec<usize>, f64)> {
-    let plan = forma::plan(eval, best, &result["exilus"], true, false);
+    let plan = forma::plan(eval, best, &result["exilus"], true, false)?;
     if plan["fits"] != true { return Err("reference build does not fit its capacity".into()); }
     let mut layout: Vec<_> = rows(&plan["placement"]).iter().enumerate().filter_map(|(slot, row)| {
         row["origin"].as_u64().map(|origin| (slot, row["polarity"].clone(), row["drain"].as_i64().unwrap(),

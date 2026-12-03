@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, VecDeque};
+use crate::periodic::Schedule;
 
 const REPLAY_EVENT_LIMIT: u64 = 10_000_000;
 
@@ -881,6 +882,7 @@ struct Replay<'a> {
     puncture_strip: f64,
     frozen_until: f64,
     frozen_scale: f64,
+    periodic: Schedule<Kind>,
     heap: BinaryHeap<Event>,
     seq: u64,
     gen: i64,
@@ -3188,6 +3190,7 @@ impl Replay<'_> {
         let elements = [FIRE, FREEZE, ELECTRICITY, self.types.id("DT_POISON")];
         let mut count = [0.0; 4];
         for i in 0..multishot.ceil() as usize {
+            if i % 128 == 0 { self.provider.check_signals()?; }
             let weight = (multishot - i as f64).min(1.0);
             let next = if let Some(previous) = self.cedo_element {
                 self.cedo_state ^= self.cedo_state << 13;
@@ -3340,6 +3343,7 @@ impl Replay<'_> {
         self.batch_status_absence = shot.co_damage_scale.map(|_| FxIndexMap::default());
         let mut hits = 0.0;
         for index in 0..ceil_i(total).max(0) {
+            if index % 128 == 0 { self.provider.check_signals()?; }
             if self.gen != generation { break; }
             self.projectile_impacts += 1;
             if self.projectile_impacts > REPLAY_EVENT_LIMIT {
@@ -4038,7 +4042,9 @@ impl Replay<'_> {
         let mut rate_spool_due = 0.0;
         let mut events: u64 = 0;
         let mut shot_vector = Vector::new();
-        while let Some(event) = self.heap.pop() {
+        while let Some(event) = self.periodic.pop_before(self.heap.peek().map(|e| (e.t, e.seq)))
+            .map(|(t, seq, kind)| Event { t, seq, kind, gen: None }).or_else(|| self.heap.pop()) {
+            if events % 128 == 0 { self.provider.check_signals()?; }
             events += 1;
             if events > REPLAY_EVENT_LIMIT {
                 return Err(ReplayError::Runaway(format!("replay exceeded {REPLAY_EVENT_LIMIT} events")));
@@ -4804,6 +4810,7 @@ impl Replay<'_> {
                             let raw_full_time = start + per_shell * reload_magazine + end;
                             let speed_scale = if raw_full_time > 0.0 { reload_time / raw_full_time } else { 1.0 };
                             for i in 0..total_rounds.max(0) {
+                                if i % 128 == 0 { self.provider.check_signals()?; }
                                 let amount = pmin(1.0, pmax(0.0, missing - i as f64));
                                 self.push(t + (start + per_shell * (i + 1) as f64) * speed_scale,
                                           Kind::ReloadShell(amount, target_ammo), None);
@@ -5112,6 +5119,7 @@ impl Replay<'_> {
                         self.physical_lane_phase=(phase+number)%self.physical_lane_length;
                         self.batch_status_absence = Some(FxIndexMap::default());
                         for n in 0..number {
+                            if n % 128 == 0 { self.provider.check_signals()?; }
                             if self.gen!=generation {self.stale+=1;continue;}
                             self.snapshot_victim_procs(t);
                             self.physical_lane_selected=Some((phase+n)%self.physical_lane_length);
@@ -5152,6 +5160,7 @@ impl Replay<'_> {
                         let ms=pmax(0.0,self.stats[active].multishot);
                         let whole=ms.floor() as usize;
                         for slot in 0..whole+if ms>whole as f64 {1}else{0} {
+                            if slot % 128 == 0 { self.provider.check_signals()?; }
                             let weight=if slot<whole {1.0}else{ms-whole as f64};
                             if self.gen!=generation {self.stale+=1;continue;}
                             self.radial_hit_at(active,self.damage_rate_multiplier*sniper_factor*refreshed_contact_first_factor,t,true,Some(weight),aim)?;
@@ -5246,6 +5255,7 @@ impl Replay<'_> {
                                 for _ in 0..initial {self.push(t,Kind::FiniteField(slot,part),Some(generation));}
                                 let mut tick=1;
                                 while tick as f64/rate<duration-1e-9 {
+                                    if tick % 128 == 0 { self.provider.check_signals()?; }
                                     self.push(t+tick as f64/rate,Kind::FiniteField(slot,part),Some(generation));tick+=1;
                                 }
                             }
@@ -5261,6 +5271,7 @@ impl Replay<'_> {
                                     for _ in 0..initial {self.push(t,Kind::SourceField(self.source_field_token,slot,part,true),Some(generation));}
                                     let mut tick=1;
                                     while tick as f64/rate<duration-1e-9 {
+                                        if tick % 128 == 0 { self.provider.check_signals()?; }
                                         self.push(t+tick as f64/rate,Kind::SourceField(self.source_field_token,slot,part,false),Some(generation));tick+=1;
                                     }
                                 }
@@ -5276,6 +5287,7 @@ impl Replay<'_> {
                                 if self.gen == generation {
                                     let ticks = ceil_i(duration * tick_rate - 1e-9);
                                     for tick in 0..ticks.max(0) {
+                                        if tick % 128 == 0 { self.provider.check_signals()?; }
                                         self.push(t + tick as f64 / tick_rate, Kind::Lingering(part), Some(self.gen));
                                     }
                                 }
@@ -5290,6 +5302,7 @@ impl Replay<'_> {
                         let (interval,death_delay,inclusive)=self.embedded_timing;
                         let mut last_death:f64=0.0;
                         for slot in 0..count {
+                            if slot % 128 == 0 { self.provider.check_signals()?; }
                             let weight=if slot<whole {1.0}else{ms-whole as f64};
                             if self.gen!=generation {self.stale+=1;break;}
                             self.radial_hit_at(active,self.damage_rate_multiplier*sniper_factor*refreshed_contact_first_factor,t,true,Some(weight),aim)?;
@@ -5306,6 +5319,7 @@ impl Replay<'_> {
                             self.push(t+lifetime+death_delay,Kind::EmbeddedDeath(id),None);
                             let mut tick=1;
                             while (tick as f64/tick_rate)<lifetime-1e-9 || (inclusive && (tick as f64/tick_rate-lifetime).abs()<1e-9) {
+                                if tick % 128 == 0 { self.provider.check_signals()?; }
                                 self.push(t+tick as f64/tick_rate,Kind::EmbeddedTick(id),None);tick+=1;
                             }
                             last_death=pmax(last_death,lifetime+death_delay);
@@ -5345,6 +5359,7 @@ impl Replay<'_> {
                     if let Some((part,rate,duration))=owned_embed {
                         if self.gen==generation {
                             for tick in 0..ceil_i(duration*rate-1e-9).max(0) {
+                                if tick % 128 == 0 { self.provider.check_signals()?; }
                                 self.push(t+tick as f64/rate,Kind::OwnedEmbed(self.source_field_token,part),Some(generation));
                             }
                         }
@@ -5885,6 +5900,7 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         track_weak_kills: true,
         puncture_strip: 0.0,
         frozen_until: -1.0,
+        periodic: Schedule::new(window, input.energy_rate).map_err(invalid_value)?,
         heap: BinaryHeap::new(),
         seq: 0,
         gen: 0,
@@ -6018,20 +6034,11 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
     replay.ammo = replay.stats[active].magazine;
     replay.push(0.0, Kind::Fire, None);
     for (first, interval, kind) in input.actor_events {
-        let total = if interval > 0.0 { trunc_i(pmax(0.0, window - first) / interval) + 1 } else { 1 };
-        for i in 0..total.min(10000) {
-            replay.push(first + i as f64 * interval, Kind::Actor(kind.clone()), None);
-        }
+        replay.periodic.actor(first, interval, Kind::Actor(kind), &mut replay.seq).map_err(invalid_value)?;
     }
-    let energy_rate = input.energy_rate;
-    for i in 0..replay.sources.len() {
-        let threshold = replay.sources[i].energy_threshold;
-        if threshold != 0.0 && energy_rate > 0.0 {
-            let interval = threshold / energy_rate;
-            for n in 1..trunc_i(window / interval) + 1 {
-                replay.push(n as f64 * interval, Kind::Energy(i), None);
-            }
-        }
+    for (index, source) in replay.sources.iter().enumerate() {
+        if source.energy_threshold == 0.0 { continue; } // No energy gate on this source.
+        replay.periodic.energy(source.energy_threshold, Kind::Energy(index), &mut replay.seq).map_err(invalid_value)?;
     }
     drop(setup_timer);
     Ok(replay)
@@ -6234,9 +6241,7 @@ fn run_trajectory(input: TrajectoryInput, provider: &dyn ReplayProvider, step: O
     let mut replay = prepare_replay(input, provider, compact_score)?;
     if let Some(step) = step {
         replay.timeline = Some(Timeline::default());
-        for index in 1..=ceil_i(replay.window / step) {
-            replay.push((index as f64 * step).min(replay.window), Kind::Sample, None);
-        }
+        replay.periodic.samples(step, Kind::Sample, &mut replay.seq).map_err(invalid_value)?;
     }
     replay.run()?;
     if replay.proc_piles.values().any(|p| p.radial_floor_limited) {

@@ -29,6 +29,7 @@ impl<'a> Search<'a> {
         let mut forbidden = HashSet::new();
         let mut faction_excluded = 0;
         for (i, card) in evaluator.cards.iter().enumerate() {
+            evaluator.req.budget.check()?;
             if card.reserved || scope.required.iter().any(|path| path == card.path) {
                 required.push(i);
             } else if scope.forbidden.iter().any(|path| path == card.path) {
@@ -106,7 +107,7 @@ impl<'a> Search<'a> {
             }
             required.sort_unstable();
             let settings = Beam { width: 4, shortlist: 24, niche: 0, profile, metric: Metric::Proxy, element };
-            if let Ok(Some(found)) = self.beam(eval, &required, &[], &settings) {
+            if let Some(found) = super::optional_trial(self.beam(eval, &required, &[], &settings))?.flatten() {
                 let evaluation = if ultra && eval.riven.is_some() {
                     eval.fixed(&found.cards, Some(found.cards.len()), metric, None)?
                 } else {
@@ -183,7 +184,7 @@ impl<'a> Search<'a> {
             }
             required.sort_unstable();
             let proxy = Beam { width: 4, shortlist: 24, niche: 0, profile, metric: Metric::Proxy, element };
-            let Some(found) = self.beam(eval, &required, &[], &proxy).unwrap_or(None) else { continue; };
+            let Some(found) = super::optional_trial(self.beam(eval, &required, &[], &proxy))?.flatten() else { continue; };
             if let Some(scored) = eval.evaluate(&found.cards, metric, self.element(), eval.fixed_exilus)? {
                 if scored.score > best.score + 1e-9 { best = scored; }
             }
@@ -230,7 +231,7 @@ impl<'a> Search<'a> {
             }
             if required.len() == self.required.len() + parts.len() {
                 required.sort_unstable();
-                if let Ok(Some(found)) = self.beam(eval, &required, seed, settings) { return Ok(found); }
+                if let Some(found) = super::optional_trial(self.beam(eval, &required, seed, settings))?.flatten() { return Ok(found); }
             }
         }
         Err(format!("no capacity-valid build satisfies damage type {element}"))
@@ -346,6 +347,7 @@ impl<'a> Search<'a> {
             let candidate_len = depth + 1;
             let cards = &mut cards[..required.len() + candidate_len];
             'layer: for selection in &beam {
+                eval.req.budget.check()?;
                 for &card in &pool {
                     if selection[..depth].contains(&card) { continue; }
                     let mut candidate = *selection;
@@ -459,6 +461,7 @@ impl<'a> Search<'a> {
                     for &(_, b) in &optional[left + 1..] {
                         let kept: Vec<_> = base.iter().copied().filter(|i| i != a && i != b).collect();
                         for &x in &pool {
+                            eval.req.budget.check()?;
                             if base.contains(&x) { continue; }
                             for &y in &pool {
                                 if base.contains(&y) || x == y { continue; }

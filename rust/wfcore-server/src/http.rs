@@ -3,7 +3,9 @@ use crate::simulate::{self, SimCatalog};
 use serde_json::{json, Value};
 use std::io::{self, Cursor, Read};
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::time::{Duration, Instant};
+use crate::budget::{ComputeBudget, EXHAUSTED};
 use std::thread;
 use tiny_http::{Header, Method, Request, Server, StatusCode};
 
@@ -34,6 +36,10 @@ impl Service {
     pub fn catalog_json(&self) -> &[u8] { &self.catalog_json }
 
     fn dispatch(&self, method: &Method, target: &str, length: Option<&str>, body: impl Read) -> Reply {
+        self.dispatch_at(Instant::now(), method, target, length, body)
+    }
+
+    fn dispatch_at(&self, started: Instant, method: &Method, target: &str, length: Option<&str>, body: impl Read) -> Reply {
         let path = target.split(['?', '#']).next().unwrap_or_default();
         match (method, path) {
             (Method::Get, "/api/health") => Reply { status: 200, cache: "no-store", body: Arc::clone(&self.health_json) },
@@ -42,14 +48,15 @@ impl Service {
                 match parse_object(length, body) {
                     Err(reply) => reply,
                     Ok(fields) => {
-                        let result = match path {
-                            "/api/build" => simulate::build::run(&self.data, &self.sim_catalog, &fields),
-                            "/api/trait-matrix" => simulate::build::trait_matrix::run(&self.data, &self.sim_catalog, &fields, &self.trait_matrix),
-                            "/api/analyze" => simulate::build::analyze::run(&self.data, &self.sim_catalog, &fields, &self.analyze),
-                            _ => simulate::run(&self.data, &self.sim_catalog, &fields),
-                        };
+                        let result = ComputeBudget::new(started, &fields).and_then(|budget| match path {
+                            "/api/build" => simulate::build::run(&self.data, &self.sim_catalog, &fields, &budget),
+                            "/api/trait-matrix" => simulate::build::trait_matrix::run(&self.data, &self.sim_catalog, &fields, &self.trait_matrix, &budget),
+                            "/api/analyze" => simulate::build::analyze::run(&self.data, &self.sim_catalog, &fields, &self.analyze, &budget),
+                            _ => simulate::run(&self.data, &self.sim_catalog, &fields, &budget),
+                        });
                         match result {
                             Ok(response) => Reply::json(200, &response),
+                            Err(message) if message == EXHAUSTED => Reply::error(503, EXHAUSTED, "server compute budget exhausted"),
                             Err(message) => Reply::error(422, "invalid_request", &message),
                         }
                     }
@@ -105,7 +112,7 @@ impl Service {
         Ok(results)
     }
 
-    fn handle_request(&self, request: &mut Request) -> Reply {
+    fn handle_request(&self, request: &mut Request, started: Instant) -> Reply {
         let method = request.method().clone();
         let target = request.url().to_owned();
         let headers = request.headers();
@@ -115,34 +122,98 @@ impl Service {
         // tiny_http 会在首次调用 as_reader 时发送 100 Continue。先经过校验，
         // 只有允许读取的请求才取得读取器。
         let body = DeferredBody(request);
-        self.dispatch(&method, &target, length.as_deref(), body)
+        self.dispatch_at(started, &method, &target, length.as_deref(), body)
     }
 
-    fn respond(&self, mut request: Request) -> io::Result<()> {
-        let reply = self.handle_request(&mut request);
+    fn respond(&self, mut request: Request, started: Instant) -> io::Result<()> {
+        let reply = self.handle_request(&mut request, started);
         request.respond(reply.into_http())
     }
 
     pub fn serve(self, address: SocketAddr, workers: usize) -> Result<()> {
-        let state = Arc::new(self);
+        if !(1..=32).contains(&workers) { return Err("HTTP worker count must be between 1 and 32".into()); }
+        let access = RemoteAccess::for_binding(address)?;
         let server = Arc::new(Server::http_with_body_limit(address, MAX_REQUEST_BYTES)?);
-        let mut threads = Vec::with_capacity(workers);
-        for index in 0..workers {
-            let state = Arc::clone(&state);
-            let server = Arc::clone(&server);
-            threads.push(thread::Builder::new().name(format!("wf-http-{index}")).spawn(move || {
-                while let Ok(request) = server.recv() {
-                    if let Err(error) = state.respond(request) {
-                        eprintln!("发送响应失败：{error}");
-                    }
-                }
-            })?);
-        }
+        let state = Arc::new(self);
+        let threads = state.workers(&server, workers, access)?;
         eprintln!("wfcore-server 监听 {}，工作线程 {workers}", server.server_addr());
         for worker in threads {
             worker.join().map_err(|_| io::Error::other("HTTP 工作线程异常退出"))?;
         }
         Ok(())
+    }
+
+    fn workers(self: &Arc<Self>, server: &Arc<Server>, workers: usize, access: Option<RemoteAccess>)
+        -> io::Result<Vec<thread::JoinHandle<()>>> {
+        let access = access.map(Arc::new);
+        let occupied = Arc::new(AtomicBool::new(false));
+        let mut threads = Vec::with_capacity(workers);
+        for index in 0..workers {
+            let (state, server, access, occupied) = (self.clone(), server.clone(), access.clone(), occupied.clone());
+            threads.push(thread::Builder::new().name(format!("wf-http-{index}")).spawn(move || {
+                while let Ok(request) = server.recv() {
+                    if let Some(reply) = access.as_ref().and_then(|access| access.reject(&request)) {
+                        let _ = request.respond(reply.into_http());
+                        continue;
+                    }
+                    let started = Instant::now();
+                    let path = request.url().split(['?', '#']).next().unwrap_or("");
+                    if request.method() == &Method::Post && matches!(path,
+                        "/api/simulate" | "/api/build" | "/api/trait-matrix" | "/api/analyze") {
+                        if occupied.swap(true, Ordering::AcqRel) {
+                            let _ = request.respond(Reply::error(503, "engine_busy", "compute worker is busy").into_http());
+                            continue;
+                        }
+                        let permit = ComputePermit(occupied.clone());
+                        let state = state.clone();
+                        let _ = thread::Builder::new().name("wf-compute".into()).spawn(move || {
+                            let _permit = permit;
+                            let _ = state.respond(request, started);
+                        });
+                    } else {
+                        let _ = state.respond(request, started);
+                    }
+                }
+            })?);
+        }
+        Ok(threads)
+    }
+
+}
+
+struct ComputePermit(Arc<AtomicBool>);
+
+impl Drop for ComputePermit {
+    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+}
+
+struct RemoteAccess {
+    authorization: Vec<u8>,
+    window: Mutex<(Instant, u32)>,
+}
+
+impl RemoteAccess {
+    fn for_binding(address: SocketAddr) -> Result<Option<Self>> {
+        if address.ip().is_loopback() { return Ok(None); }
+        let token = std::env::var("WF_SERVER_BEARER_TOKEN").unwrap_or_default();
+        if !(32..=256).contains(&token.len()) || !token.bytes().all(|c| c.is_ascii_graphic()) {
+            return Err("remote binding requires WF_SERVER_BEARER_TOKEN (32–256 printable ASCII bytes)".into());
+        }
+        Ok(Some(Self { authorization: format!("Bearer {token}").into_bytes(),
+            window: Mutex::new((Instant::now(), 0)) }))
+    }
+
+    fn reject(&self, request: &Request) -> Option<Reply> {
+        let mut window = self.window.lock().unwrap();
+        if window.0.elapsed() >= Duration::from_secs(60) { *window = (Instant::now(), 0); }
+        if window.1 >= 60 { return Some(Reply::error(429, "rate_limited", "remote request limit reached")); }
+        window.1 += 1;
+        drop(window);
+        let mut headers = request.headers().iter().filter(|h| h.field.equiv("Authorization"));
+        let supplied = headers.next().map_or(&[][..], |h| h.value.as_str().as_bytes());
+        let matches = supplied.len() == self.authorization.len() && supplied.iter().zip(&self.authorization)
+            .fold(0u8, |difference, (a, b)| difference | (a ^ b)) == 0;
+        (!matches || headers.next().is_some()).then(|| Reply::error(401, "unauthorized", "valid bearer token required"))
     }
 }
 
@@ -231,11 +302,11 @@ mod tests {
     use std::path::Path;
     use std::sync::OnceLock;
 
-    fn state() -> &'static Service {
-        static SERVICE: OnceLock<Service> = OnceLock::new();
+    fn state() -> &'static Arc<Service> {
+        static SERVICE: OnceLock<Arc<Service>> = OnceLock::new();
         SERVICE.get_or_init(|| {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
-            Service::new(EngineData::load(root).expect("加载仓库数据")).expect("构建目录")
+            Arc::new(Service::new(EngineData::load(root).expect("加载仓库数据")).expect("构建目录"))
         })
     }
 
@@ -329,7 +400,7 @@ mod tests {
             .with_header(Header::from_bytes("Content-Length", usize::MAX.to_string()).unwrap())
             .with_body_limit(MAX_REQUEST_BYTES)
             .into();
-        let reply = state().handle_request(&mut request);
+        let reply = state().handle_request(&mut request, Instant::now());
         let body: Value = serde_json::from_slice(&reply.body).unwrap();
         assert_eq!(reply.status, 413);
         assert_eq!(body["error"]["code"], "request_too_large");
@@ -339,4 +410,163 @@ mod tests {
         }));
         request.respond(response).unwrap();
     }
+    #[test]
+    fn analysis_schema_before_cached_response() {
+        let state = state();
+        let valid = json!({"weapon":"/Lotus/Weapons/Grineer/LongGuns/GrineerM16Homage/GrineerM16Rifle",
+            "profile":"ultra", "disposition":1.2, "stats":[{"code":"0","value":178},{"code":"1","value":143}],
+            "_reuseIncarnonWitness":true, "_useBakedIncarnonBaselines":true,
+            "benchmarkTarget":{"level":170,"windowSeconds":0.1}, "maxFill":1});
+        let call = |body: &Value| {
+            let bytes = serde_json::to_vec(body).unwrap();
+            state.dispatch(&Method::Post, "/api/analyze", Some(&bytes.len().to_string()), &bytes[..])
+        };
+        let first = call(&valid);
+        assert_eq!(first.status, 200, "{}", String::from_utf8_lossy(&first.body));
+        let hit = call(&valid);
+        assert_eq!(serde_json::from_slice::<Value>(&hit.body).unwrap()["responseCache"], "exact-request-hit");
+        for (field, value) in [("_bakeStaticsOnly", json!(true)), ("_bakeIncarnonBaselines", json!([])),
+            ("_bakeNegativeClassificationOnly", json!(false)), ("_staticsProfile", json!("deep")),
+            ("_cacheDefaultInnate", json!(true)), ("unknown", Value::Null), ("_searchBudgetSeconds", Value::Null),
+            ("_searchBudgetSeconds", json!(0)), ("_reuseIncarnonWitness", json!(1)),
+            ("_useBakedIncarnonBaselines", json!("true")), ("benchmarkTarget", json!({"_x":0})),
+            ("stats", json!([{"code":"0","value":178,"_hidden":1},{"code":"1","value":143}]))] {
+            let mut invalid = valid.clone();
+            invalid[field] = value;
+            let reply = call(&invalid);
+            assert_eq!(reply.status, 422, "{field}");
+            assert_eq!(serde_json::from_slice::<Value>(&reply.body).unwrap()["error"]["code"], "invalid_request");
+        }
+    }
+
+    #[test]
+    fn simulation_wire_identity_and_rate_limit() {
+        let state = state();
+        let mut body = json!({"weapon":"/Lotus/Weapons/Tenno/LongGuns/PrimeBurston/PrimeBurston",
+            "enemy":"/Lotus/Types/Enemies/Duviri/Avatars/DuviriMeleeAvatar","windowSeconds":0.1});
+        let batch = |body: &Value| state.simulate_batch(json!([{"id":1,"body":body}])).unwrap();
+        let wire = batch(&body);
+        let row: Value = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(row[0]["status"], 200, "{}", row[0]["response"]["error"]);
+        assert_eq!(row[0]["response"]["buildLabel"], BUILD_LABEL);
+        let wire = std::str::from_utf8(&wire).unwrap();
+        assert!(!wire.contains("exportDir"));
+        let path = json!(state.data.dataset_root).to_string();
+        assert!(!wire.contains(path.trim_matches('"')));
+        body["combatState"] = json!({"energySpendPerSecond":1000.00001});
+        let row: Value = serde_json::from_slice(&batch(&body)).unwrap();
+        assert_eq!(row[0]["status"], 422);
+    }
+
+    #[test]
+    fn exhausted_analysis_returns_legal_uncached_result() {
+        let fields = json!({"weapon":"/Lotus/Weapons/Grineer/LongGuns/GrineerM16Homage/GrineerM16Rifle",
+            "profile":"ultra","disposition":1.2,"stats":[{"code":"0","value":178},{"code":"1","value":143}],
+            "benchmarkTarget":{"level":170,"windowSeconds":0.1},"maxFill":2});
+        let state = state();
+        let fields = fields.as_object().unwrap();
+        let cache = Default::default();
+        let run = |quota| {
+            let budget = ComputeBudget::new(Instant::now(), fields).unwrap().with_test_quota(quota);
+            simulate::build::analyze::run(&state.data, &state.sim_catalog, fields, &cache, &budget)
+        };
+        assert_eq!(run(0).unwrap_err(), EXHAUSTED);
+        let partial = run(30).unwrap();
+        assert_eq!(partial["schemaVersion"], 3);
+        assert!(partial["actual"]["riven"].is_object());
+        assert_eq!(partial["searchStatus"]["status"], "heuristic-budget-limited");
+        assert!(partial["searchWork"]["limited"].as_u64().unwrap() > 0);
+        assert_eq!(run(0).unwrap_err(), EXHAUSTED);
+        let complete = run(20_000).unwrap();
+        assert_eq!(complete["responseCache"], "miss");
+        assert_eq!(complete["searchWork"]["limited"], 0);
+        assert_eq!(run(0).unwrap()["responseCache"], "exact-request-hit");
+    }
+
+    #[test]
+    fn remote_authentication_and_rate_window() {
+        let token = "example-token";
+        let access = RemoteAccess { authorization: format!("Bearer {token}").into_bytes(),
+            window: Mutex::new((Instant::now(), 0)) };
+        let empty: Request = tiny_http::TestRequest::new().into();
+        assert_eq!(access.reject(&empty).unwrap().status, 401);
+        let authorized: Request = tiny_http::TestRequest::new()
+            .with_header(Header::from_bytes("Authorization", format!("Bearer {token}")).unwrap()).into();
+        for _ in 1..60 { assert!(access.reject(&authorized).is_none()); }
+        assert_eq!(access.reject(&authorized).unwrap().status, 429);
+        access.window.lock().unwrap().0 -= Duration::from_secs(60);
+        assert!(access.reject(&authorized).is_none());
+        assert!(RemoteAccess::for_binding("127.0.0.1:0".parse().unwrap()).unwrap().is_none());
+    }
+
+    fn loopback() -> (Arc<Server>, SocketAddr) {
+        let server = Arc::new(Server::http_with_body_limit(("127.0.0.1", 0), MAX_REQUEST_BYTES)
+            .expect("TCP loopback listener required"));
+        let addr = server.server_addr().to_ip().unwrap();
+        (server, addr)
+    }
+
+    fn connect(addr: SocketAddr, bytes: &[u8]) -> std::net::TcpStream {
+        use std::io::Write;
+        let mut stream = std::net::TcpStream::connect(addr).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(12))).unwrap();
+        stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream.write_all(bytes).unwrap();
+        stream
+    }
+
+    fn response(mut stream: std::net::TcpStream) -> String {
+        let mut bytes = String::new();
+        stream.read_to_string(&mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn tcp_header_limits_and_idle_timeout() {
+        let (_server, addr) = loopback();
+        let long = format!("GET /{} HTTP/1.1\r\n\r\n", "a".repeat(8192));
+        let headers = format!("GET / HTTP/1.1\r\n{}\r\n", "X: a\r\n".repeat(65));
+        let single = format!("GET / HTTP/1.1\r\nX: {}\r\n\r\n", "a".repeat(8192));
+        let total = format!("GET / HTTP/1.1\r\n{}\r\n", format!("X: {}\r\n", "a".repeat(4096)).repeat(8));
+        for frame in [long, headers, single, total] {
+            assert!(response(connect(addr, frame.as_bytes())).starts_with("HTTP/1.1 400"));
+        }
+        let started = Instant::now();
+        assert!(response(connect(addr, b"GET / HTTP/1.1\r\n")).starts_with("HTTP/1.1 408"));
+        assert!(started.elapsed() < Duration::from_secs(12));
+    }
+
+    #[test]
+    fn tcp_capacity_recovery_and_health_during_compute() {
+        use std::io::{BufRead, BufReader, Write};
+        let state = state();
+        let (server, addr) = loopback();
+        let health = b"GET /api/health HTTP/1.1\r\n\r\n";
+        let clients: Vec<_> = (0..32).map(|_| connect(addr, health)).collect();
+        let until = Instant::now() + Duration::from_secs(3);
+        while server.num_connections() != 32 && Instant::now() < until { thread::sleep(Duration::from_millis(2)); }
+        assert_eq!(server.num_connections(), 32);
+        let mut extra = std::net::TcpStream::connect(addr).unwrap();
+        extra.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        assert!(match extra.read(&mut [0]) {
+            Ok(0) => true, Err(e) => matches!(e.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted),
+            _ => false,
+        });
+        let workers = state.workers(&server, 1, None).unwrap();
+        for client in clients { assert!(response(client).contains("200 OK")); }
+        let mut waiting = BufReader::new(connect(addr, b"POST /api/analyze HTTP/1.1\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n"));
+        let mut line = String::new();
+        waiting.read_line(&mut line).unwrap();
+        assert!(line.starts_with("HTTP/1.1 100"));
+        let busy = response(connect(addr, b"POST /api/build HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}"));
+        assert!(busy.starts_with("HTTP/1.1 503") && busy.contains("engine_busy"));
+        assert!(response(connect(addr, health)).contains("200 OK"));
+        waiting.get_mut().write_all(b"{}").unwrap();
+        let mut rest = String::new();
+        waiting.read_to_string(&mut rest).unwrap();
+        assert!(rest.contains("422"));
+        server.unblock();
+        for worker in workers { worker.join().unwrap(); }
+    }
+
 }

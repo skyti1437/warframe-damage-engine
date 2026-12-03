@@ -1,96 +1,81 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-enum Control<T> {
-    Elem(T),
-    Unblock,
+struct State<T> {
+    items: VecDeque<T>,
+    unblocks: usize,
+    closed: bool,
 }
 
-pub struct MessagesQueue<T>
-where
-    T: Send,
-{
-    queue: Mutex<VecDeque<Control<T>>>,
-    condvar: Condvar,
+impl<T> State<T> {
+    fn waiting(&self) -> bool { self.items.is_empty() && self.unblocks == 0 && !self.closed }
+
+    fn pop(&mut self) -> Option<T> {
+        if self.unblocks == 0 { self.items.pop_front() } else { self.unblocks -= 1; None }
+    }
 }
 
-impl<T> MessagesQueue<T>
-where
-    T: Send,
-{
-    pub fn with_capacity(capacity: usize) -> Arc<MessagesQueue<T>> {
-        Arc::new(MessagesQueue {
-            queue: Mutex::new(VecDeque::with_capacity(capacity)),
-            condvar: Condvar::new(),
+pub struct MessagesQueue<T> {
+    state: Mutex<State<T>>,
+    capacity: usize,
+    ready: Condvar,
+}
+
+impl<T> MessagesQueue<T> {
+    pub fn with_capacity(capacity: usize) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(State { items: VecDeque::with_capacity(capacity), unblocks: 0, closed: false }),
+            capacity, ready: Condvar::new(),
         })
     }
 
-    /// Pushes an element to the queue.
-    pub fn push(&self, value: T) {
-        let mut queue = self.queue.lock().unwrap();
-        queue.push_back(Control::Elem(value));
-        self.condvar.notify_one();
+    pub fn try_push(&self, value: T) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.closed || state.items.len() >= self.capacity { return false; }
+        state.items.push_back(value);
+        self.ready.notify_one();
+        true
     }
 
-    /// Unblock one thread stuck in pop loop.
     pub fn unblock(&self) {
-        let mut queue = self.queue.lock().unwrap();
-        queue.push_back(Control::Unblock);
-        self.condvar.notify_one();
+        let mut state = self.state.lock().unwrap();
+        state.unblocks = state.unblocks.saturating_add(1);
+        self.ready.notify_one();
     }
 
-    /// Pops an element. Blocks until one is available.
-    /// Returns None in case unblock() was issued.
+    pub fn close(&self) {
+        self.state.lock().unwrap().closed = true;
+        self.ready.notify_all();
+    }
+
     pub fn pop(&self) -> Option<T> {
-        let mut queue = self.queue.lock().unwrap();
-
-        loop {
-            match queue.pop_front() {
-                Some(Control::Elem(value)) => return Some(value),
-                Some(Control::Unblock) => return None,
-                None => (),
-            }
-
-            queue = self.condvar.wait(queue).unwrap();
-        }
+        self.ready.wait_while(self.state.lock().unwrap(), |s| s.waiting()).unwrap().pop()
     }
 
-    /// Tries to pop an element without blocking.
     pub fn try_pop(&self) -> Option<T> {
-        let mut queue = self.queue.lock().unwrap();
-        match queue.pop_front() {
-            Some(Control::Elem(value)) => Some(value),
-            Some(Control::Unblock) | None => None,
-        }
+        self.state.lock().unwrap().pop()
     }
 
-    /// Tries to pop an element without blocking
-    /// more than the specified timeout duration
-    /// or unblock() was issued
     pub fn pop_timeout(&self, timeout: Duration) -> Option<T> {
-        let mut queue = self.queue.lock().unwrap();
-        let mut duration = timeout;
-        loop {
-            match queue.pop_front() {
-                Some(Control::Elem(value)) => return Some(value),
-                Some(Control::Unblock) => return None,
-                None => (),
-            }
-            let now = Instant::now();
-            let (_queue, result) = self.condvar.wait_timeout(queue, timeout).unwrap();
-            queue = _queue;
-            let sleep_time = now.elapsed();
-            duration = if duration > sleep_time {
-                duration - sleep_time
-            } else {
-                Duration::from_millis(0)
-            };
-            if result.timed_out()
-                || (duration.as_secs() == 0 && duration.subsec_nanos() < 1_000_000)
-            {
-                return None;
-            }
-        }
+        self.ready.wait_timeout_while(self.state.lock().unwrap(), timeout, |s| s.waiting()).unwrap().0.pop()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unblock_and_close_work_at_capacity() {
+        let queue = MessagesQueue::with_capacity(1);
+        assert!(queue.try_push(1));
+        assert!(!queue.try_push(2));
+        queue.unblock();
+        assert_eq!(queue.pop(), None);
+        assert_eq!(queue.pop(), Some(1));
+        queue.close();
+        assert!(!queue.try_push(3));
+        assert_eq!(queue.pop(), None);
     }
 }

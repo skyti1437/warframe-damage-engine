@@ -85,8 +85,22 @@ pub(super) struct Scenario<'a> {
     pub state: Option<&'a Map<String, Value>>,
 }
 
+impl Scenario<'_> {
+    pub fn actor_events(&self) -> impl Iterator<Item = (f64, f64, &'static str)> + '_ {
+        [("selfShieldBreak", "on-shield-broken"), ("selfOverguardBreak", "on-overguard-broken"),
+         ("selfShieldHit", "on-shield-hit"), ("equipFromPrimary", "on-equip-from-primary"),
+         ("abilityUse", "on-warframe-ability")].into_iter().filter_map(|(key, kind)| {
+            let state = self.state?;
+            let first = state.get(&format!("{key}At"))?.as_f64()?;
+            let interval = state.get(&format!("{key}Interval")).and_then(Value::as_f64).unwrap_or(0.0);
+            Some((first, interval, kind))
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Request<'a> {
+    pub budget: &'a crate::budget::ComputeBudget,
     pub body: &'a Map<String, Value>,
     pub melee: bool,
     pub stance_polarity: Value,
@@ -224,7 +238,8 @@ pub(super) fn select_innate(body: &Map<String, Value>, weapon: &Value) -> SimRes
 
 impl<'a> Request<'a> {
     pub fn parse_weapon(data: &'a EngineData, catalog: &'a SimCatalog, body: &'a Map<String, Value>,
-        weapon: &'a Value) -> SimResult<Self> {
+        weapon: &'a Value, budget: &'a crate::budget::ComputeBudget) -> SimResult<Self> {
+        budget.check()?;
         let get = |key: &str| body.get(key).unwrap_or(&Value::Null);
         let mode = integer(body.get("fireMode").unwrap_or(&json!(0)), "fireMode", 0, u64::MAX)? as usize;
         if mode >= rows(&weapon["fireModes"]).len() {
@@ -287,11 +302,14 @@ impl<'a> Request<'a> {
             for key in ["perfectCharge", "channeling", "overshields", "aimGliding", "sliding", "infiniteAmmo", "selfShieldBreakForced"] {
                 boolean(state.get(key), &format!("combatState.{key}"))?;
             }
-            for key in ["frameArmor", "frameShield", "sprintMultiplier", "energyPool", "energySpent", "energySpendPerSecond",
+            for key in ["frameArmor", "frameShield", "sprintMultiplier", "energyPool", "energySpent",
                 "selfShieldBreakAt", "selfShieldBreakInterval", "selfOverguardBreakAt", "selfOverguardBreakInterval",
                 "selfShieldHitAt", "selfShieldHitInterval", "equipFromPrimaryAt", "equipFromPrimaryInterval",
                 "abilityUseAt", "abilityUseInterval"] {
                 if let Some(v) = state.get(key) { number(v, &format!("combatState.{key}"), 0.0, f64::MAX)?; }
+            }
+            if let Some(v) = state.get("energySpendPerSecond") {
+                number(v, "energySpendPerSecond", 0.0, wfcore_lib::periodic::MAX_ENERGY_SPEND_PER_SECOND)?;
             }
             if let Some(v) = state.get("abilityUses") { integer(v, "combatState.abilityUses", 0, 100000)?; }
             if let Some(route) = state.get("meleeRoute") {
@@ -335,6 +353,14 @@ impl<'a> Request<'a> {
         let level = body.get("level").map_or(Ok(160), |v| integer(v, "level", 0, u64::MAX))?;
         let steel = boolean(body.get("steelPath"), "steelPath")?;
         let window = body.get("windowSeconds").map_or(Ok(30.0), |v| number(v, "windowSeconds", 0.1, 600.0))?;
+        if let Some(state) = scenario.state {
+            let rate = state.get("energySpendPerSecond").and_then(Value::as_f64).unwrap_or(0.0);
+            let mut periodic = wfcore_lib::periodic::Schedule::new(window, rate)?;
+            let mut sequence = 0;
+            for (first, interval, _) in scenario.actor_events() {
+                periodic.actor(first, interval, (), &mut sequence)?;
+            }
+        }
         let enhancements = enhancements(data, body.get("enemyEnhancements").or_else(|| body.get("enhancements")),
             steel, &mut enhancement_notes)?;
         let forced = if let Some(values) = body.get("forcedProcs") {
@@ -377,7 +403,7 @@ impl<'a> Request<'a> {
         Ok(Self { body, melee, stance_polarity, weapon, mode, exported_mode_panel: false, target: Rc::new(target), damage_model, enhancements, enhancement_notes, level, steel,
             strip: strip_ratio(body, "armourStrip", "armorStrip")?,
             elemental_strip: strip_ratio(body, "elementalArmourStrip", "elementalArmorStrip")?,
-            aim, window, forced, scenario, slot_count,
+            budget, aim, window, forced, scenario, slot_count,
             slots: slots.iter().take(slot_count).map(polarity).collect(), polarity_source,
             exilus_polarity, choices: get("incarnonChoices") })
     }

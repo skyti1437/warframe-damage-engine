@@ -23,6 +23,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, VecDeque};
+#[path = "../../../rust/wfcore-lib/src/periodic.rs"]
+mod periodic;
+use periodic::Schedule;
 
 pyo3::create_exception!(wfcore, NativeUnsupported, pyo3::exceptions::PyException);
 // A replay past this many events (combat_replay.REPLAY_EVENT_LIMIT) is a loop
@@ -749,6 +752,7 @@ pub struct Replay<'py> {
     puncture_strip: f64,
     frozen_until: f64,
     frozen_scale: f64,
+    periodic: Schedule<Kind>,
     heap: BinaryHeap<Event>,
     seq: u64,
     gen: i64,
@@ -927,7 +931,7 @@ impl<'py> Replay<'py> {
             affinity_per_kill, affinity, syndicate_ready, syndicate_events, pools, states,
             pooled, tau, presence, proc_piles, dots, dot_modes, dot_sources, proc_source, heat_proc_source, heat_mode_sources, damage_origin, blasts, blast_procs,
             heat_acc, heat_token, heat_chains, heat_sources, heat_source_acc, attribution, track_weak_kills, puncture_strip, frozen_until,
-            frozen_scale, heap, seq, gen, kills, weak_kill_events,
+            frozen_scale, periodic, heap, seq, gen, kills, weak_kill_events,
             weak_draw, weak_index, weak_uncertainty, attacks, stale, first_kill,
             last_kill, min_interval, totals, fortifier, fortifier_damage, fortifier_stolen,
             self_overguard, empowered, status_pool, empowered_count, empowered_by_type, cryogenic,
@@ -3689,7 +3693,8 @@ impl<'py> Replay<'py> {
         let mut rate_spool_shots: i64 = 0;
         let mut rate_spool_due = 0.0;
         let mut events: u64 = 0;
-        while let Some(event) = self.heap.pop() {
+        while let Some(event) = self.periodic.pop_before(self.heap.peek().map(|e| (e.t, e.seq)))
+            .map(|(t, seq, kind)| Event { t, seq, kind, gen: None }).or_else(|| self.heap.pop()) {
             events += 1;
             if events > REPLAY_EVENT_LIMIT {
                 return Err(ReplayRunaway::new_err(format!("replay exceeded {REPLAY_EVENT_LIMIT} events")));
@@ -5381,7 +5386,16 @@ fn prepare_replay<'py>(py: Python<'py>, config: &Bound<'py, PyDict>, helper: &Bo
             required_time,
             actor_only: truthy(&d, "actorOnly")?,
             minimum_consecutive: minimum,
-            energy_threshold: get_f(&d, "energyThreshold", 0.0)?,
+            energy_threshold: match d.get_item("energyThreshold")?.filter(|v| !v.is_none()) {
+                Some(raw) => {
+                    let threshold: f64 = raw.extract()?;
+                    if !threshold.is_finite() || threshold <= 0.0 {
+                        return Err(PyValueError::new_err("energyThreshold must be finite and positive"));
+                    }
+                    threshold
+                }
+                None => 0.0,
+            },
             expiries: Vec::new(),
             progress: VecDeque::new(),
             run_distribution: None,
@@ -5575,6 +5589,7 @@ fn prepare_replay<'py>(py: Python<'py>, config: &Bound<'py, PyDict>, helper: &Bo
         track_weak_kills: true,
         puncture_strip: 0.0,
         frozen_until: -1.0,
+        periodic: Schedule::new(window, item("energyRate")?.extract()?).map_err(PyValueError::new_err)?,
         heap: BinaryHeap::new(),
         seq: 0,
         gen: 0,
@@ -5726,20 +5741,11 @@ fn prepare_replay<'py>(py: Python<'py>, config: &Bound<'py, PyDict>, helper: &Bo
         let first: f64 = t.get_item(0)?.extract()?;
         let interval: f64 = t.get_item(1)?.extract()?;
         let kind: String = t.get_item(2)?.extract()?;
-        let total = if interval > 0.0 { trunc_i(pmax(0.0, window - first) / interval) + 1 } else { 1 };
-        for i in 0..total.min(10000) {
-            replay.push(first + i as f64 * interval, Kind::Actor(kind.clone()), None);
-        }
+        replay.periodic.actor(first, interval, Kind::Actor(kind), &mut replay.seq).map_err(PyValueError::new_err)?;
     }
-    let energy_rate: f64 = item("energyRate")?.extract()?;
-    for i in 0..replay.sources.len() {
-        let threshold = replay.sources[i].energy_threshold;
-        if threshold != 0.0 && energy_rate > 0.0 {
-            let interval = threshold / energy_rate;
-            for n in 1..trunc_i(window / interval) + 1 {
-                replay.push(n as f64 * interval, Kind::Energy(i), None);
-            }
-        }
+    for (index, source) in replay.sources.iter().enumerate() {
+        if source.energy_threshold == 0.0 { continue; } // No energy gate on this source.
+        replay.periodic.energy(source.energy_threshold, Kind::Energy(index), &mut replay.seq).map_err(PyValueError::new_err)?;
     }
     drop(setup_timer);
     Ok(replay)

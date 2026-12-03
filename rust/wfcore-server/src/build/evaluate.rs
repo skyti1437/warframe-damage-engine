@@ -126,6 +126,7 @@ impl Evaluator<'_> {
 
     fn replay(&self, selected: &[usize], special: Option<&Card<'_>>, terms: Vec<Effect>,
         fields: &ModdedFields, output: timeline::Output) -> SimResult<timeline::ReplayOutput> {
+        self.req.budget.check()?;
         let req = self.req;
         let weapon = self.weapon.with_request(req);
         let installed: Vec<_> = selected.iter().map(|i| &self.cards[*i]).chain(special)
@@ -262,6 +263,7 @@ impl Evaluator<'_> {
 
     pub fn score(&self, selected: &[usize], riven_slot: Option<usize>, special: Option<&Card<'_>>, metric: Metric<'_>,
         element: Option<&str>) -> SimResult<Option<f64>> {
+        self.req.budget.check()?;
         // A matrix search installs this cache only for a fixed request, Riven
         // and exilus. The ordered layout still controls elemental fusion.
         if let Some(cache) = self.event_scores.filter(|_| {
@@ -290,6 +292,9 @@ impl Evaluator<'_> {
         let req = self.req;
         let weapon = self.weapon.with_request(req);
         let (effects, skipped) = self.terms(selected, riven_slot, special, true);
+        if matches!(metric, Metric::Panel(_) | Metric::Proxy) {
+            self.req.budget.evaluation()?;
+        }
         let (fields, heavy, count) = self.reduce_panel(&weapon, &effects, &skipped, None, matches!(metric, Metric::Panel(_)))?;
         if let Some(name) = element {
             let amount = damage_amount(&fields, name);

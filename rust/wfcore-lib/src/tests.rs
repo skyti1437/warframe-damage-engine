@@ -269,3 +269,20 @@ fn replay_health_batch_isolates_targets_and_checks_input() {
         Err(replay::ReplayError::Invalid(replay::InvalidReplay::Value(_)))
     ));
 }
+
+#[test]
+fn energy_stack_precedes_coincident_sample_and_sample_precedes_next_shot() {
+    let mut input = replay_input();
+    input.window = 2.0;
+    let reference = replay::trajectory_sampled(replay::TrajectoryInput { window: 2.0, ..replay_input() }, &FixedWeapon).unwrap();
+    input.energy_rate = 50.0;
+    input.sources.push(replay::SourceInput {
+        energy_threshold: 50.0, per_event: 1.0, max_stacks: 3.0, ..Default::default()
+    });
+    let result = replay::trajectory_sampled(input, &FixedWeapon).unwrap();
+    let coincident: Vec<_> = result.samples.iter().filter(|s| s.time == 1.0 || s.time == 2.0)
+        .map(|s| (s.time, s.trigger_stacks.clone(), s.shots)).collect();
+    assert_eq!(coincident, [(1.0, vec![1.0], 1), (2.0, vec![2.0], 2)]);
+    assert_eq!(result.totals, reference.totals);
+    assert_eq!(result.totals, [40.0, 0.0, 0.0, 0.0, 0.0]);
+}

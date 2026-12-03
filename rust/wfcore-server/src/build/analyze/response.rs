@@ -334,7 +334,7 @@ fn equipment(eval: &Evaluator<'_>, best: &Evaluation, fields: &BuildFields<'_>, 
     let mut build = details.as_object_mut().unwrap().remove("build").unwrap();
     for key in ["damageTypes", "archetype", "objectiveDps", "stance", "exilus"] { build.as_object_mut().unwrap().remove(key); }
     let placement = !exilus.is_null() || (input.physical && is_actual);
-    let plan = forma::plan(eval, best, exilus, placement, true);
+    let plan = forma::plan(eval, best, exilus, placement, true)?;
     if !exilus.is_null() {
         build["exilus"] = (*exilus).clone();
         build["capacity"] = plan["drain"].clone();

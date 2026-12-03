@@ -29,7 +29,8 @@ use wfcore_lib::{mods::ModdedFields, pymath::psum, replay::Types, tables};
 type SimResult<T> = Result<T, String>;
 const ST_STACK_NAMES: [&str; 6] = ["heat", "viral", "corrosive", "magnetic", "cold", "puncture"];
 
-pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>) -> SimResult<Value> {
+pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, budget: &crate::budget::ComputeBudget) -> SimResult<Value> {
+    budget.evaluation()?;
     let path = text(fields.get("weapon").unwrap_or(&Value::Null)).trim();
     let meta = catalog.weapons.get(path).ok_or("weapon 必须是已导出的武器路径")?;
     let mut raw_weapon = data.weapon(path).ok_or("weapon 缺少战斗数据")?;
@@ -38,7 +39,7 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
     }
     let innate = request::select_innate(fields, &raw_weapon)?;
     if !innate.is_null() { raw_weapon["innateElements"] = json!([innate]); }
-    let req = Request::parse_weapon(data, catalog, fields, &raw_weapon)?;
+    let req = Request::parse_weapon(data, catalog, fields, &raw_weapon, budget)?;
     let weapon = Weapon::new(data, &req);
     let evolution = Evolution::resolve(data, &req)?;
     let stance = melee::stance(data, &catalog.stances, &req)?;
@@ -130,7 +131,6 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
     let wiki = &data.enemy_overrides["wikiEnhancements"];
     result = merge(result, json!({
         "buildLabel": BUILD_LABEL, "schemaVersion": SCHEMA_VERSION,
-        "exportDir": data.dataset_root.join("data/export").join(BUILD_LABEL),
         "selection": selection,
         "loadoutValidation": loadout.validation,
         "moddedStats": modded, "unsupported": unsupported, "skipped": result_skipped,
@@ -201,6 +201,7 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
                 "target defenses and status ticks are held at each snapshot"]});
         result["timeline"]["points"] = Value::Array(points);
     }
+    budget.check()?;
     Ok(result)
 }
 

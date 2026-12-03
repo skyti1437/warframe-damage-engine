@@ -377,6 +377,10 @@ fn damage_type(value: &str) -> &str {
 }
 
 impl ReplayProvider for Provider<'_> {
+    fn check_signals(&self) -> ReplayResult<()> {
+        self.weapon.req.budget.check().map_err(ReplayError::Runaway)
+    }
+
     fn resolve(&self, input: ResolveInput) -> ReplayResult<ViewIds> {
         let mut index = if input.form == "base" || self.schedule.is_some() { 0 } else { self.weapon.req.mode };
         let mut stacks = vec![0.0; self.effects.sources.len() + self.effects.tier_terms.len()];
@@ -677,11 +681,8 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
         arcane_status::STATUS_POOL.into_iter().map(|name| types.id(name)).collect()
     } else { Vec::new() };
     let state = |key: &str| req.scenario.state.and_then(|s| s.get(key)).unwrap_or(&Value::Null);
-    let actor_events: Vec<_> = [("selfShieldBreak", "on-shield-broken"), ("selfOverguardBreak", "on-overguard-broken"),
-        ("selfShieldHit", "on-shield-hit"), ("equipFromPrimary", "on-equip-from-primary"),
-        ("abilityUse", "on-warframe-ability")].into_iter().filter_map(|(key, kind)| {
-            state(&format!("{key}At")).as_f64().map(|time| (time, num(state(&format!("{key}Interval"))), kind.to_owned()))
-        }).collect();
+    let actor_events: Vec<_> = req.scenario.actor_events()
+        .map(|(first, interval, kind)| (first, interval, kind.to_owned())).collect();
     let track_kills = sources.iter().any(|source| !source.actor_only && source.per_event != 0.0
         && source.kind.as_deref() == Some("on-headshot-kill"));
     let feedback = track_kills || sources.iter().any(|source| !source.actor_only && source.per_event != 0.0 && source.free_ammo);
@@ -689,6 +690,7 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
     let magnetic_weakness = super::magnetic::weakness(weapon.data, weapon.path);
     let magnetic_electric_immune = super::magnetic::electricity_immune(target.record);
     let run = |weak_draw, cedo_start| {
+        req.budget.evaluation()?;
         let input = TrajectoryInput {
             window: req.window, rate: melee_rate.unwrap_or_else(|| weapon::attack_rate(fields)), forced_procs: forced_procs.clone(),
             onos: (req.mode == 1 && onos_cost.is_some()).then(|| {

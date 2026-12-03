@@ -101,7 +101,7 @@ use std::io::Result as IoResult;
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc;
+use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -125,12 +125,20 @@ mod ssl;
 mod test;
 mod util;
 
+const MAX_CONNECTIONS: usize = 32;
+
+struct ConnectionPermit(Arc<AtomicUsize>);
+impl Drop for ConnectionPermit {
+    fn drop(&mut self) { self.0.fetch_sub(1, Relaxed); }
+}
+
 /// The main class of this library.
 ///
 /// Destroying this object will immediately close the listening socket and the reading
 ///  part of all the client's connections. Requests that have already been returned by
 ///  the `recv()` function will not close and the responses will be transferred to the client.
 pub struct Server {
+    active: Arc<AtomicUsize>,
     // should be false as long as the server exists
     // when set to true, all the subtasks will close within a few hundreds ms
     close: Arc<AtomicBool>,
@@ -300,21 +308,26 @@ impl Server {
 
         // creating a task where server.accept() is continuously called
         // and ClientConnection objects are pushed in the messages queue
-        let messages = MessagesQueue::with_capacity(8);
+        let messages = MessagesQueue::with_capacity(32);
+        let active = Arc::new(AtomicUsize::new(0));
+        let connections = active.clone();
+        let tasks_pool = util::TaskPool::new()?;
 
         let inside_close_trigger = close_trigger.clone();
         let inside_messages = messages.clone();
         thread::spawn(move || {
-            // a tasks pool is used to dispatch the connections into threads
-            let tasks_pool = util::TaskPool::new();
-
             log::debug!("Running accept thread");
             while !inside_close_trigger.load(Relaxed) {
-                let new_client = match server.accept() {
+                match server.accept() {
                     Ok((sock, _)) => {
+                        if inside_close_trigger.load(Relaxed) { break; }
+                        if connections.try_update(Relaxed, Relaxed, |n| (n < MAX_CONNECTIONS).then_some(n + 1)).is_err() {
+                            continue;
+                        }
+                        let permit = Arc::new(ConnectionPermit(connections.clone()));
                         use util::RefinedTcpStream;
-                        let (read_closable, write_closable) = match ssl {
-                            None => RefinedTcpStream::new(sock),
+                        let streams = match ssl {
+                            None => RefinedTcpStream::new(sock, permit),
                             #[cfg(any(feature = "ssl-openssl", feature = "ssl-rustls"))]
                             Some(ref ssl) => {
                                 // trying to apply SSL over the connection
@@ -324,51 +337,35 @@ impl Server {
                                     Err(_) => continue,
                                 };
 
-                                RefinedTcpStream::new(sock)
+                                RefinedTcpStream::new(sock, permit)
                             }
                             #[cfg(not(any(feature = "ssl-openssl", feature = "ssl-rustls")))]
                             Some(ref _ssl) => unreachable!(),
                         };
 
-                        Ok(ClientConnection::new(write_closable, read_closable, max_body_length))
-                    }
-                    Err(e) => Err(e),
-                };
-
-                match new_client {
-                    Ok(client) => {
+                        let Ok((read_closable, write_closable)) = streams else { continue };
+                        let client = ClientConnection::new(write_closable, read_closable, max_body_length);
                         let messages = inside_messages.clone();
-                        let mut client = Some(client);
-                        tasks_pool.spawn(Box::new(move || {
-                            if let Some(client) = client.take() {
-                                // Synchronization is needed for HTTPS requests to avoid a deadlock
-                                if client.secure() {
-                                    let (sender, receiver) = mpsc::channel();
-                                    for rq in client {
-                                        messages.push(rq.with_notify_sender(sender.clone()).into());
-                                        receiver.recv().unwrap();
-                                    }
-                                } else {
-                                    for rq in client {
-                                        messages.push(rq.into());
-                                    }
-                                }
+                        tasks_pool.try_spawn(Box::new(move || {
+                            if let Some(request) = client.read_request() {
+                                messages.try_push(request.into());
                             }
                         }));
                     }
-
                     Err(e) => {
                         log::error!("Error accepting new client: {}", e);
-                        inside_messages.push(e.into());
+                        inside_messages.try_push(e.into());
                         break;
                     }
                 }
             }
+            inside_messages.close();
             log::debug!("Terminating accept thread");
         });
 
         // result
         Ok(Server {
+            active,
             messages,
             close: close_trigger,
             listening_addr: local_addr,
@@ -391,8 +388,7 @@ impl Server {
 
     /// Returns the number of clients currently connected to the server.
     pub fn num_connections(&self) -> usize {
-        unimplemented!()
-        //self.requests_receiver.lock().len()
+        self.active.load(Relaxed)
     }
 
     /// Blocks until an HTTP request has been submitted and returns it.
@@ -439,6 +435,7 @@ impl Iterator for IncomingRequests<'_> {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        self.messages.close();
         self.close.store(true, Relaxed);
         // Connect briefly to ourselves to unblock the accept thread
         let maybe_stream = match &self.listening_addr {

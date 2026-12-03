@@ -70,7 +70,7 @@ pub(super) fn payload(eval: &Evaluator<'_>, search: &Search<'_>, best: &Evaluati
         if !steady.is_empty() { row["steadyStacks"] = json!(steady); }
         row
     }).collect();
-    let forma = forma::summary(eval, best, &exilus);
+    let forma = forma::summary(eval, best, &exilus)?;
     let heavy_metrics = metrics(&heavy.wire, &heavy.heavy);
     let mut build = if analysis { projectiles::metrics(&normal.wire, &normal.heavy, &projectile_preview) }
         else { metrics(&panel.wire, &panel.heavy) };

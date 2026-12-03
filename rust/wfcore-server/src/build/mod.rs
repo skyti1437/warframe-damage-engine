@@ -21,13 +21,22 @@ use search::Search;
 use std::borrow::Cow;
 use weapon::Evolution;
 
-pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>) -> SimResult<Value> {
-    solve(data, catalog, fields, SolveMode::Build)
+pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, budget: &crate::budget::ComputeBudget) -> SimResult<Value> {
+    solve(data, catalog, fields, SolveMode::Build, budget)
+}
+
+/// An infeasible optional route may be skipped. A request-wide stop must reach the caller.
+fn optional_trial<T>(result: SimResult<T>) -> SimResult<Option<T>> {
+    match result {
+        Err(error) if error == crate::budget::EXHAUSTED => Err(error),
+        other => Ok(other.ok()),
+    }
 }
 
 enum SolveMode<'a> { Build, TraitMatrix, Analyze(&'a analyze::Input<'a>) }
 
-fn solve(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, mode: SolveMode<'_>) -> SimResult<Value> {
+fn solve(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, mode: SolveMode<'_>, budget: &crate::budget::ComputeBudget) -> SimResult<Value> {
+    budget.check()?;
     let mut body = request::normalize(fields)?;
     let analysis = if let SolveMode::Analyze(input) = mode { Some(input) } else { None };
     let raw_weapon = catalog.weapons.get(body.get("weapon").and_then(Value::as_str).unwrap_or("").trim())
@@ -80,7 +89,7 @@ fn solve(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, m
             *selected = other;
         }
     }
-    let req = Request::parse_weapon(data, catalog, &body, &resolved)?;
+    let req = Request::parse_weapon(data, catalog, &body, &resolved, budget)?;
     let availability = &raw_weapon["fireModes"][req.mode]["metricAvailability"][&scope.metric];
     if analysis.is_none() && parts.is_null() && availability["available"] != true {
         return Err(availability["issue"].as_str().unwrap_or("fire mode metric is unavailable").into());
@@ -135,7 +144,7 @@ fn solve(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, m
     }
     let riven = cards::Riven::parse(data, body.get("riven").unwrap_or(&Value::Null))?;
     let (cards, rejected) = cards::candidates(data, catalog, &req, weapon_type,
-        schedule.as_ref().map(|s| s.route.as_str()), fixed_exilus.as_ref(), analysis.is_some());
+        schedule.as_ref().map(|s| s.route.as_str()), fixed_exilus.as_ref(), analysis.is_some())?;
     let auto_incarnon = analysis.is_none() && body.get("autoIncarnon").is_some_and(|v| v == true);
     let evolution = Evolution::resolve_initial(data, &req, auto_incarnon)?;
     let auto_route = auto_incarnon && truth(&evolution.choices);
@@ -232,6 +241,7 @@ fn solve(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, m
     }
     let result = response::payload(&evaluator, &search, &best, special, exilus, Value::Object(report),
         capacity_limit, rejected, raw_weapon, selected_target, catalog, false)?;
+    budget.check()?;
     if matches!(mode, SolveMode::TraitMatrix) {
         trait_matrix::calculate(&evaluator, &best, special, raw_weapon, catalog, result)
     } else {

@@ -5,7 +5,6 @@ use std::sync::Mutex;
 
 #[derive(Default)]
 pub(crate) struct Cache {
-    pub(super) solve_gate: Mutex<()>,
     pub(super) results: Mutex<Entries<Value>>,
     pub(super) statics: Mutex<Entries<Statics>>,
 }
@@ -65,8 +64,8 @@ pub(super) fn key(eval: &Evaluator<'_>, search: &Search<'_>, input: &Input,
         || req.scenario.distance.is_some() || req.scenario.nearest.is_some()
         || num(&scenario["detonationDelaySeconds"]) != 0.0 || scenario["detonationBatchSize"] != 1
         || state.keys().any(|key| !key.starts_with("melee"));
-    if non_default && !input.fields.get("_cacheScenario").is_some_and(truth) { return None; }
-    if !req.choices.is_null() && !input.fields.get("_cacheIncarnon").is_some_and(truth) { return None; }
+    if non_default { return None; }
+    if !req.choices.is_null() { return None; }
     let target = &input.requested_target;
     let get = |key: &str, default: Value| target.get(key).cloned().unwrap_or(default);
     let mut benchmark = json!({"enemy":target["enemy"], "level":target["level"], "steelPath":req.steel,

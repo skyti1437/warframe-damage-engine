@@ -12,6 +12,7 @@ pub(super) fn benchmark(fields: &Map<String, Value>, data: &EngineData, catalog:
             "armourStrip": 0.0, "headshotChance": 0.0})
     } else { Value::Object(raw.clone()) };
     let mut body = request::normalize(fields)?;
+    body.retain(|key, _| !key.starts_with('_'));
     let snapshot = raw.get("defenseSnapshot").or_else(|| raw.get("customDefense"))
         .or_else(|| fields.get("defenseSnapshot")).or_else(|| fields.get("customDefense")).filter(|v| !v.is_null());
     let damage_model = raw.get("damageModel").or_else(|| fields.get("damageModel")).filter(|v| !v.is_null());

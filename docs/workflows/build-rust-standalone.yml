@@ -9,6 +9,8 @@ name: Build Rust standalone bundles
     paths:
       - 'rust/**'
       - '.gitattributes'
+      - 'THIRD_PARTY_NOTICES.md'
+      - 'LICENSE'
       - 'tools/build_rust_workspace.py'
       - 'tools/package_rust_bundle.py'
       - 'tools/summarize_rust_release.py'

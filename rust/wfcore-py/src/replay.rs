@@ -947,7 +947,16 @@ fn extract_input<'py>(py: Python<'py>, config: &Bound<'py, PyDict>, provider: &P
             required_time,
             actor_only: truthy(&d, "actorOnly")?,
             minimum_consecutive: minimum,
-            energy_threshold: get_f(&d, "energyThreshold", 0.0)?,
+            energy_threshold: match d.get_item("energyThreshold")?.filter(|v| !v.is_none()) {
+                Some(raw) => {
+                    let threshold: f64 = raw.extract()?;
+                    if !threshold.is_finite() || threshold <= 0.0 {
+                        return Err(PyValueError::new_err("energyThreshold must be finite and positive"));
+                    }
+                    threshold
+                }
+                None => 0.0,
+            },
         });
     }
     let window: f64 = item("window")?.extract()?;
@@ -1119,7 +1128,7 @@ fn extract_input<'py>(py: Python<'py>, config: &Bound<'py, PyDict>, provider: &P
             }
             events
         },
-        energy_rate: item("energyRate")?.extract()?,
+        energy_rate: wfcore_lib::periodic::energy_rate(item("energyRate")?.extract()?).map_err(PyValueError::new_err)?,
         score_only: truthy(config, "scoreOnly")?,
     })
 }

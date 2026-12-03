@@ -5,6 +5,7 @@ mod context;
 mod incarnon;
 mod recommendation;
 mod response;
+mod schema;
 
 pub(crate) use cache::Cache;
 use super::{cards::Riven, evaluate::{Evaluation, Evaluator, HardnessNode, Metric, ReplayOptions},
@@ -13,7 +14,6 @@ use super::{cards::Riven, evaluate::{Evaluation, Evaluator, HardnessNode, Metric
 use super::trait_matrix::{percent, round};
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
 
 const METRIC: &str = "killsPerMinute";
 const CALIBRATION_VERSION: &str = "hardness-integrated-v1";
@@ -29,9 +29,12 @@ pub(super) struct Input<'a> {
     pub(super) weapon: &'a Value,
     cache: &'a Cache,
     timeline_seconds: Option<f64>,
+    work: Cell<usize>,
+    limited: Cell<usize>,
 }
 
-pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, cache: &Cache) -> SimResult<Value> {
+pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, cache: &Cache, budget: &crate::budget::ComputeBudget) -> SimResult<Value> {
+    let options = schema::ReadOptions::parse(fields)?;
     let legacy = fields.get("disposition").is_none_or(Value::is_null) && fields.get("sourceWeapon").is_some_and(truth);
     let path = fields.get(if legacy { "sourceWeapon" } else { "weapon" }).and_then(Value::as_str)
         .map(str::trim).filter(|v| !v.is_empty()).ok_or("weapon must be an exported weapon path")?;
@@ -181,18 +184,24 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
     let card = riven_traits::card(data, lines, rank, polarity)?;
     let mut request_key = fields.clone();
     for key in ["progressToken", "_searchBudgetSeconds"] { request_key.remove(key); }
+    request_key.remove("_reuseIncarnonWitness");
+    request_key.remove("_useBakedIncarnonBaselines");
+    // Normalize absent and false read hints to the same cache identity.
+    if options.reuse_incarnon_witness { request_key.insert("_reuseIncarnonWitness".into(), json!(true)); }
+    if options.use_baked_incarnon_baselines { request_key.insert("_useBakedIncarnonBaselines".into(), json!(true)); }
     let mut key = String::new();
     context::canonical_json(&Value::Object(request_key), &mut key);
-    let _gate = cache.solve_gate.lock().unwrap();
-    if !fields.get("_bakeStaticsOnly").is_some_and(truth) {
-        if let Some(mut result) = cache.results.lock().unwrap().get(&key) {
-            result["responseCache"] = json!("exact-request-hit");
-            return Ok(result);
-        }
+    budget.check()?;
+    if let Some(mut result) = cache.results.lock().unwrap().get(&key) {
+        result["searchWork"]["budgetSeconds"] = json!(budget.seconds);
+        result["searchStatus"]["work"]["budgetSeconds"] = json!(budget.seconds);
+        result["responseCache"] = json!("exact-request-hit");
+        return Ok(result);
     }
-    let input = Input { requested_target: target, disposition, rank, physical, card, unsupported, fields, weapon: &weapon, cache, timeline_seconds };
-    let result = super::solve(data, catalog, &body, super::SolveMode::Analyze(&input))?;
-    if !fields.get("_bakeStaticsOnly").is_some_and(truth) && result["searchWork"]["limited"] == 0 {
+    let input = Input { requested_target: target, disposition, rank, physical, card, unsupported, fields, weapon: &weapon, cache, timeline_seconds,
+        work: Cell::new(0), limited: Cell::new(0) };
+    let result = super::solve(data, catalog, &body, super::SolveMode::Analyze(&input), budget)?;
+    if result["searchWork"]["limited"] == 0 {
         cache.results.lock().unwrap().insert(key, result.clone(), 32);
     }
     Ok(result)
@@ -200,27 +209,42 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
 
 pub(super) fn calculate(eval: &Evaluator<'_>, search: &Search<'_>, input: &Input<'_>, catalog: &SimCatalog,
     meta: &Value, exilus: Value, rejected: usize) -> SimResult<Value> {
-    let started = Instant::now();
+    let started = eval.req.budget.started;
     let profile = search.scope.profile;
-    let ultra = profile == "ultra";
     let fast = matches!(profile, "ultra" | "fast");
-    let budget = input.fields.get("_searchBudgetSeconds").filter(|v| !v.is_null()).map(|value| {
-        value.as_f64().filter(|v| *v > 0.0).ok_or("_searchBudgetSeconds must be a finite positive number")
-            .map(|v| v.min(match profile { "ultra" => 35.0, "fast" => 45.0, "deep" => 240.0, _ => 90.0 }))
-    }).transpose()?;
-    let work = Cell::new(0);
-    let limited = Cell::new(0);
-    let deadline = budget.map(|seconds| started + Duration::from_secs_f64(seconds));
+    let work = &input.work;
+    let limited = &input.limited;
+    let deadline = Some(eval.req.budget.deadline);
     let eval = Evaluator { replay_options: ReplayOptions { branches: if fast { 4 } else { 16 },
-        evaluations: Some(&work), deadline, limited:Some(&limited), ..Default::default() }, ..eval.clone() };
+        evaluations: Some(work), deadline, limited:Some(limited), ..Default::default() }, ..eval.clone() };
     let metric = if fast { Metric::Events } else { Metric::WindowDps };
     let metric_name = if fast { METRIC } else { "windowedDps" };
-    let statics_profile = if ultra {
-        input.fields.get("_staticsProfile").and_then(Value::as_str)
-            .filter(|v| matches!(*v, "standard" | "deep")).unwrap_or("fast")
-    } else { profile };
+    let mut fallback = None;
+    match search_result(&eval, search, input, catalog, meta, exilus, rejected, metric, metric_name,
+        &mut fallback) {
+        Err(error) if error == crate::budget::EXHAUSTED => {
+            let mut result = fallback.ok_or(error)?;
+            result["searchWork"]["elapsedSeconds"] = json!(started.elapsed().as_secs_f64());
+            result["searchWork"]["evaluations"] = json!(work.get());
+            result["searchStatus"]["work"] = result["searchWork"].clone();
+            Ok(result)
+        }
+        other => other,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_result(eval: &Evaluator<'_>, search: &Search<'_>, input: &Input<'_>, catalog: &SimCatalog,
+    meta: &Value, exilus: Value, rejected: usize, metric: Metric<'_>, metric_name: &str,
+    fallback: &mut Option<Value>) -> SimResult<Value> {
+    let profile = search.scope.profile;
+    let ultra = profile == "ultra";
+    let started = eval.req.budget.started;
+    let budget = Some(eval.req.budget.seconds);
+    let limited = &input.limited;
+    let statics_profile = if ultra { "fast" } else { profile };
     let statics_metric = if statics_profile == "fast" { METRIC } else { "windowedDps" };
-    let signature = cache::key(&eval, search, input, statics_profile, statics_metric);
+    let signature = cache::key(eval, search, input, statics_profile, statics_metric);
     let cached = signature.as_ref().and_then(|key| input.cache.statics.lock().unwrap().get(key));
     let cached_nodes = cached.as_ref().map_or(&[][..], |entry| &entry.nodes);
     let count = input.card.lines.iter().filter(|line| line["negative"] != true).count();
@@ -228,7 +252,35 @@ pub(super) fn calculate(eval: &Evaluator<'_>, search: &Search<'_>, input: &Input
     let mut unsupported = input.unsupported.clone();
     unsupported.extend(eval.evolution.notes.iter().cloned());
     unsupported.extend(eval.arcane_panel.notes.iter().cloned());
-    let cached_eval = Evaluator { replay_options: ReplayOptions { nodes: cached_nodes, ..eval.replay_options }, ..eval.clone() };
+    // Keep a wire-ready legal pair. After a hard stop, returning it needs no further evaluations.
+    let checkpoint = |integrated: &Evaluator<'_>, center: &Evaluator<'_>, baseline: &Evaluation, actual: &Evaluation,
+                      nodes: &[HardnessNode]| -> SimResult<Value> {
+        let scratch = Cell::new(0);
+        let reporting = |options| ReplayOptions { evaluations: Some(&scratch), ..options };
+        let integrated = Evaluator { replay_options: reporting(integrated.replay_options), ..integrated.clone() };
+        let center = Evaluator { replay_options: reporting(center.replay_options), ..center.clone() };
+        response::payload(response::ResultContext {
+            input, catalog, meta, exilus: &exilus, search, integrated: &integrated, center: &center,
+            baseline, actual, metric, metric_name, nodes, work: &input.work, started, budget,
+            limited: &Cell::new(1), rejected, unsupported: input.unsupported.clone(),
+            recommendation: &Default::default(), cached_recommendation: false,
+            baseline_eval: &integrated, actual_eval: &integrated, route: None,
+        })
+    };
+    let initial = &search.required;
+    let scratch = Cell::new(0);
+    let scout = Evaluator { replay_options: ReplayOptions { evaluations: Some(&scratch), ..eval.replay_options },
+        ..eval.clone() };
+    let with_card = Evaluator { riven: Some(&input.card), ..scout.clone() };
+    if search.in_bounds(&scout, initial) && search.in_bounds(&with_card, initial) {
+        if let (Some(baseline), Some(actual)) = (
+            scout.fixed(initial, None, metric, search.element())?,
+            with_card.fixed(initial, Some(initial.len()), metric, search.element())?,
+        ) {
+            *fallback = Some(checkpoint(&scout, &scout, &baseline, &actual, &[])?);
+        }
+    }
+    let cached_eval = Evaluator { replay_options: ReplayOptions { nodes: cached_nodes, ..eval.replay_options }, ..(*eval).clone() };
     let reused = cached.as_ref().map(|entry| {
         if metric_name == statics_metric && !cached_nodes.is_empty() {
             Ok(Some(Evaluation { cards: entry.cards.clone(), riven_slot: None,
@@ -238,19 +290,19 @@ pub(super) fn calculate(eval: &Evaluator<'_>, search: &Search<'_>, input: &Input
     let fresh = reused.is_none();
     if ultra && fresh { unsupported.push("ultra-profile-baseline-approximate".into()); }
     let mut baseline = if let Some(value) = reused { value } else {
-        optimize(&eval, &eval, search, metric, ultra, route_sensitive, false)?
+        optimize(eval, eval, search, metric, ultra, route_sensitive, false)?
     };
-    let mut nodes = if cached_nodes.is_empty() { hardness(&eval, &baseline)? } else { cached_nodes.to_vec() };
+    let mut nodes = if cached_nodes.is_empty() { hardness(eval, &baseline)? } else { cached_nodes.to_vec() };
     if cached_nodes.is_empty() && !ultra && nodes.get(1).is_some_and(|node| node.scale > 2.0 || node.scale < 0.5) {
-        let center = Evaluator { replay_options: ReplayOptions { scale: Some(nodes[1].scale), ..eval.replay_options }, ..eval.clone() };
-        baseline = optimize(&center, &eval, search, metric, ultra, route_sensitive, false)?;
-        let adjusted = hardness(&eval, &baseline)?;
+        let center = Evaluator { replay_options: ReplayOptions { scale: Some(nodes[1].scale), ..eval.replay_options }, ..(*eval).clone() };
+        baseline = optimize(&center, eval, search, metric, ultra, route_sensitive, false)?;
+        let adjusted = hardness(eval, &baseline)?;
         if !adjusted.is_empty() { nodes = adjusted; }
     }
     if nodes.is_empty() { unsupported.push("hardness-nodes-unavailable-single-target".into()); }
     let center_scale = nodes.get(1).map(|node| node.scale);
-    let center = Evaluator { replay_options: ReplayOptions { scale: center_scale, ..eval.replay_options }, ..eval.clone() };
-    let integrated = Evaluator { replay_options: ReplayOptions { nodes: &nodes, ..eval.replay_options }, ..eval.clone() };
+    let center = Evaluator { replay_options: ReplayOptions { scale: center_scale, ..eval.replay_options }, ..(*eval).clone() };
+    let integrated = Evaluator { replay_options: ReplayOptions { nodes: &nodes, ..eval.replay_options }, ..(*eval).clone() };
     if !nodes.is_empty() && cached_nodes.is_empty() {
         baseline = integrated.fixed(&baseline.cards, None, metric, None)?.unwrap_or(baseline);
     }
@@ -258,6 +310,7 @@ pub(super) fn calculate(eval: &Evaluator<'_>, search: &Search<'_>, input: &Input
     let card_center = Evaluator { riven: Some(&input.card), ..center.clone() };
     let card_integrated = Evaluator { riven: Some(&input.card), ..integrated.clone() };
     let mut actual = optimize_actual(&card_center, &card_integrated, search, &baseline, metric, ultra, route_sensitive)?;
+    *fallback = Some(checkpoint(&integrated, &center, &baseline, &actual, &nodes)?);
     if ultra {
         let cached_seeds = cached.as_ref().map_or(&[][..], |entry| &entry.archetypes);
         let warm = warm_starts(&card_center, search, &baseline, &actual, cached_seeds, metric)?;
@@ -303,11 +356,12 @@ pub(super) fn calculate(eval: &Evaluator<'_>, search: &Search<'_>, input: &Input
         if !selected.is_null() {
             let mut body = eval.req.body.clone();
             body.insert("exilus".into(), json!({"path":selected["path"], "rank":selected["rank"]}));
-            return super::solve(eval.data, catalog, &body, super::SolveMode::Analyze(input));
+            return super::solve(eval.data, catalog, &body, super::SolveMode::Analyze(input), eval.req.budget);
         }
     }
     let existing = cached.as_ref().and_then(|value| value.recommendations.get(&count));
     let cached_recommendation = existing.is_some();
+    let mut new_statics = None;
     let recommendation = if let Some(value) = existing {
         value.clone()
     } else if ultra {
@@ -318,22 +372,26 @@ pub(super) fn calculate(eval: &Evaluator<'_>, search: &Search<'_>, input: &Input
             text(&meta["rivenType"]), metric, route_sensitive)?;
         if value.negative.is_empty() { unsupported.push("no-objective-neutral-supported-negative-stat".into()); }
         if let Some(key) = signature.filter(|_| limited.get() == 0) {
-            let mut cache = input.cache.statics.lock().unwrap();
-            let mut entry = cache.get(&key).unwrap_or(cache::Statics {
-                cards:searched_baseline.cards.clone(), baseline_score:searched_baseline.score, nodes:nodes.clone(), archetypes,
-                recommendations:Default::default(),
-            });
-            entry.recommendations.insert(count, value.clone());
-            cache.insert(key, entry, 64);
+            new_statics = Some((key, archetypes));
         }
         value
     };
     let result = response::payload(response::ResultContext {
         input, catalog, meta, exilus: &exilus, search, integrated: &integrated, center: &center,
-        baseline: &baseline, actual: &actual, metric, metric_name, nodes: &nodes, work: &work,
-        started, budget, limited: &limited, rejected, unsupported, recommendation: &recommendation, cached_recommendation,
+        baseline: &baseline, actual: &actual, metric, metric_name, nodes: &nodes, work: &input.work,
+        started, budget, limited, rejected, unsupported, recommendation: &recommendation, cached_recommendation,
         baseline_eval, actual_eval: &actual_eval, route: route.as_ref().map(|value| &value.report),
     })?;
+    eval.req.budget.check()?;
+    if let Some((key, archetypes)) = new_statics.filter(|_| limited.get() == 0) {
+        let mut cache = input.cache.statics.lock().unwrap();
+        let mut entry = cache.get(&key).unwrap_or(cache::Statics {
+            cards:searched_baseline.cards.clone(), baseline_score:searched_baseline.score, nodes:nodes.clone(), archetypes,
+            recommendations:Default::default(),
+        });
+        entry.recommendations.insert(count, recommendation.clone());
+        cache.insert(key, entry, 64);
+    }
     Ok(result)
 }
 

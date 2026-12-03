@@ -147,6 +147,19 @@ class ReleaseManifestTests(unittest.TestCase):
                 manifest = json.loads(archive.read("manifest.json"))
                 self.assertEqual((manifest["platform"], manifest["binary"]), (target, name))
                 self.assertEqual(set(archive.namelist()), COMMON_PAYLOAD | {"manifest.json", name})
+                notice = archive.read("THIRD_PARTY_NOTICES.md")
+                self.assertEqual(notice, (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+                self.assertEqual(manifest["files"]["THIRD_PARTY_NOTICES.md"], hashlib.sha256(notice).hexdigest())
+                for phrase in (
+                    "ascii 1.1.0", "chunked_transfer 1.5.0", "equivalent 1.0.2", "foldhash 0.2.0",
+                    "hashbrown 0.17.1", "httpdate 1.0.3", "indexmap 2.14.2", "itoa 1.0.19", "log 0.4.35",
+                    "memchr 2.8.3", "serde 1.0.229", "serde_core 1.0.229", "serde_json 1.0.154",
+                    "tiny_http 0.12.0", "zmij 1.0.23", "serde_derive 1.0.229", "proc-macro2 1.0.107",
+                    "quote 1.0.47", "syn 3.0.10", "unicode-ident 1.0.27", "Unicode-3.0", "Unicode, Inc.",
+                    "Zlib", "Orson Peters", "212b1c45852fef2093dc1374875a9393c55eb4b9",
+                    "musl libc", "Rich Felker", "static CRT", "libSystem.B.dylib",
+                ):
+                    self.assertIn(phrase.encode(), notice)
                 self.assertEqual(archive.read(name), payload)
                 self.assertEqual(manifest["files"][name], hashlib.sha256(payload).hexdigest())
                 for entry in archive.infolist():
@@ -331,6 +344,11 @@ class Phase4aPackagingTests(unittest.TestCase):
                 with self.subTest(case=entry["id"]):
                     actual = {"status": result["status"], "response": stable_response(entry["path"], result["response"])}
                     expected = {"status": entry["expected"]["status"], "response": standalone_golden_response(entry)}
+                    if entry["path"] == "/api/analyze":
+                        profile = entry["body"].get("profile", "standard")
+                        seconds = {"ultra": 35.0, "fast": 45.0, "standard": 90.0, "deep": 240.0}[profile]
+                        expected["response"]["searchWork"]["budgetSeconds"] = seconds
+                        expected["response"]["searchStatus"]["work"]["budgetSeconds"] = seconds
                     mismatches = list(islice(differences(expected, actual), 24))
                     self.assertFalse(mismatches, "\n".join(mismatches))
 

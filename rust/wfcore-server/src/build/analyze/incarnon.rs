@@ -3,6 +3,7 @@ use crate::simulate::{weapon::Evolution, Request};
 use indexmap::IndexMap;
 use std::collections::HashMap;
 use std::time::Instant;
+use super::super::optional_trial;
 
 pub(super) struct Result {
     pub report: Value,
@@ -56,7 +57,7 @@ pub(super) fn screen(center: &Evaluator<'_>, integrated: &Evaluator<'_>, search:
     let default_key = key(defaults);
     screened.insert(default_key.clone(), (defaults.clone(), if search.scope.profile == "fast" {
         Some(actual.clone())
-    } else { solve(defaults, &fast, Some(riven)).ok().map(|(_, value)| value) }));
+    } else { optional_trial(solve(defaults, &fast, Some(riven)))?.map(|(_, value)| value) }));
     let mut current = defaults.clone();
     let mut current_key = default_key.clone();
     let score = |value: &Option<Evaluation>| value.as_ref().map_or(f64::NEG_INFINITY, |value| value.score);
@@ -88,7 +89,7 @@ pub(super) fn screen(center: &Evaluator<'_>, integrated: &Evaluator<'_>, search:
                             }
                         }
                     }
-                    let evaluated = solve(&trial, &fast, Some(riven)).ok().map(|(_, value)| value);
+                    let evaluated = optional_trial(solve(&trial, &fast, Some(riven)))?.map(|(_, value)| value);
                     screened.insert(trial_key.clone(), (trial.clone(), evaluated));
                 }
                 let value = score(&screened[&trial_key].1);
@@ -106,14 +107,14 @@ pub(super) fn screen(center: &Evaluator<'_>, integrated: &Evaluator<'_>, search:
     if current_key != default_key {
         if let Some(mut picked) = screened[&current_key].1.clone() {
             if search.scope.profile != "fast" {
-                if let Ok((_, value)) = solve(&current, search, Some(riven)) {
+                if let Some((_, value)) = optional_trial(solve(&current, search, Some(riven)))? {
                     if value.score >= picked.score { picked = value; }
                 }
             }
             if picked.score > actual.score * (1.0 + 1e-6) {
                 let req = Request { choices: &current, ..center.req.clone() };
                 let evolution = Evolution::resolve(center.data, &req)?;
-                let baseline = solve(&current, search, None).ok().map(|(_, value)| value);
+                let baseline = optional_trial(solve(&current, search, None))?.map(|(_, value)| value);
                 adopted = Some(Adopted { evolution, actual:picked, baseline });
             }
         }

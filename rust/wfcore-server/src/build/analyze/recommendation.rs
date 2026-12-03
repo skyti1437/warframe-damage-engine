@@ -50,7 +50,7 @@ pub(super) fn recommend(center: &Evaluator<'_>, integrated: &Evaluator<'_>, sear
         let riven = riven_traits::card(center.data, lines, 8, "AP_ATTACK")?;
         let center = Evaluator { riven: Some(&riven), ..center.clone() };
         let integrated = Evaluator { riven: Some(&riven), ..integrated.clone() };
-        if let Ok(value) = optimize(&center, &integrated, search, metric, false, route_sensitive, false) {
+        if let Some(value) = super::super::optional_trial(optimize(&center, &integrated, search, metric, false, route_sensitive, false))? {
             archetypes.push(value.cards);
         }
     }
@@ -153,7 +153,7 @@ pub(super) fn recommend(center: &Evaluator<'_>, integrated: &Evaluator<'_>, sear
     let lines: Vec<_> = ranked.iter().filter_map(|line| negative.iter()
         .find(|(_, top)| top["code"] == line["code"]).map(|(_, line)| line.clone())).collect();
     let assessment = assess(center, &baseline.cards, &seed, &lines,
-        input.fields.get("_bakeNegativeClassificationOnly").is_some_and(super::truth))?;
+        false)?;
     Ok((Recommendation { positive:recommended, tiers, negative:recommended_negative,
         assessment:assessment.rows, work:assessment.work, memo_hits:memo.hits.get() + assessment.memo_hits }, archetypes))
 }

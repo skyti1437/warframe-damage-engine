@@ -16,7 +16,7 @@ const HELP: &str = "用法：wfcore-server [--data-dir <PATH>] [--host <IP>] [--
   --simulate-batch  读取 JSON 批次并逐条输出模拟状态与响应
   --build-batch     读取 JSON 批次并逐条输出配卡状态与响应
   --request-batch   读取带 method 和 path 的 JSON 批次，逐条输出状态与响应
-  WF_SERVER_THREADS 指定 HTTP 工作线程数，默认 2";
+  WF_SERVER_THREADS 指定 HTTP 工作线程数（1–32），默认 2；远端监听需要 WF_SERVER_BEARER_TOKEN";
 
 #[derive(PartialEq, Eq)]
 enum Mode { Serve, Probe, Dump, SimulateBatch(PathBuf), BuildBatch(PathBuf), RequestBatch(PathBuf) }
@@ -76,8 +76,8 @@ fn run() -> Result<()> {
     let bytes = match options.mode {
         Mode::Serve => {
             let workers = match env::var("WF_SERVER_THREADS") {
-                Ok(value) => value.parse::<usize>().ok().filter(|v| *v > 0)
-                    .ok_or("WF_SERVER_THREADS 必须为正整数")?,
+                Ok(value) => value.parse::<usize>().ok().filter(|v| (1..=32).contains(v))
+                    .ok_or("WF_SERVER_THREADS 必须为 1–32")?,
                 Err(env::VarError::NotPresent) => 2,
                 Err(error) => return Err(error.into()),
             };

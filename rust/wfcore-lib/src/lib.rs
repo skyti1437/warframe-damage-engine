@@ -6,6 +6,7 @@ pub mod counters;
 pub mod fx;
 pub mod heat;
 pub mod mods;
+pub mod periodic;
 pub mod proc;
 pub mod pymath;
 pub mod replay;

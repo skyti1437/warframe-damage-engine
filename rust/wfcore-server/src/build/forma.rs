@@ -28,11 +28,11 @@ fn insert(layer: &mut IndexMap<(usize, u8, usize, usize), Plan>,
     if plan.drain < incumbent.drain { *incumbent = plan; }
 }
 
-pub(super) fn summary(eval: &Evaluator<'_>, best: &Evaluation, exilus: &Value) -> Value {
+pub(super) fn summary(eval: &Evaluator<'_>, best: &Evaluation, exilus: &Value) -> super::SimResult<Value> {
     plan(eval, best, exilus, false, false)
 }
 
-pub(super) fn plan(eval: &Evaluator<'_>, best: &Evaluation, exilus: &Value, placement: bool, fixed_exilus: bool) -> Value {
+pub(super) fn plan(eval: &Evaluator<'_>, best: &Evaluation, exilus: &Value, placement: bool, fixed_exilus: bool) -> super::SimResult<Value> {
     let mut items: Vec<_> = best.cards.iter().map(|i| {
         let card = &eval.cards[*i];
         Item { polarity: polarity(&card.raw["polarity"]), drain: card.drain, elemental: card.elemental != 0 }
@@ -48,6 +48,7 @@ pub(super) fn plan(eval: &Evaluator<'_>, best: &Evaluation, exilus: &Value, plac
         let native = rows(&eval.req.weapon["polarities"]).get(slot).unwrap_or(&Value::Null);
         let mut next = IndexMap::new();
         for ((element, mask, formas, moves), plan) in layer {
+            eval.req.budget.check()?;
             let remaining = chain.len() - element + (full ^ mask).count_ones() as usize;
             if remaining < 8 - slot { insert(&mut next, (element, mask, formas, moves), plan); }
             for (index, element, mask) in chain.get(element).into_iter().map(|i| (*i, element + 1, mask))
@@ -124,5 +125,5 @@ pub(super) fn plan(eval: &Evaluator<'_>, best: &Evaluation, exilus: &Value, plac
         summary["drain"] = json!(rank.4 + delta);
         summary["limit"] = json!(60 + gain + delta);
     }
-    summary
+    Ok(summary)
 }
