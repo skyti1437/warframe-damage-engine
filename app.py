@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, deque
 from copy import deepcopy
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from types import SimpleNamespace
 from dataclasses import replace
 import hashlib
@@ -13,9 +14,10 @@ import mimetypes
 import os
 import re
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -167,13 +169,18 @@ from wfarsenal import sentinel as sentinel_body  # noqa: E402
 from wfarsenal.damage import (  # noqa: E402
     ModEffectList,
     SUPPORTED_WEAPON_UPGRADE_TYPES,
+    _enemy_enhancement_options,
     _faction_damage_deltas,
     _hit_location_info,
     effective_hit_multiplier,
 )
 from wfarsenal.optimizer import RIVEN_BASE_VALUES, RIVEN_RULES  # noqa: E402
-from wfarsenal.search_session import CANCEL as SEARCH_CANCEL, YIELD as SEARCH_YIELD, SearchCancelled, check_cancelled  # noqa: E402
+from wfarsenal.search_session import (
+    CANCEL as SEARCH_CANCEL, BudgetExhausted, ComputeBudget, SearchCancelled, check_cancelled, compute_scope,
+)
+from wfarsenal.http_server import BoundedHandlerMixin, loopback_server, enable_local_admin, settings_authorized
 from wfarsenal.simulator import (  # noqa: E402
+    ReplayLimitError,
     DEFAULT_CAPACITY_LIMIT,
     DEFAULT_LOADOUT_SLOTS,
     Scenario,
@@ -822,10 +829,27 @@ def _analysis_inputs_fingerprint() -> str:
     return portable_score_fingerprint(digest.hexdigest())
 
 
+MAX_STATICS_ENTRIES = 4096
+MAX_STATICS_BYTES = 16 * 1024 * 1024
+
+
+def _read_statics_document(path):
+    with path.open("rb") as handle:
+        raw = handle.read(MAX_STATICS_BYTES + 1)
+    if len(raw) > MAX_STATICS_BYTES:
+        raise ValueError("statics exceed byte limit")
+    payload = json.loads(raw.decode("utf-8"))
+    entries = payload.get("entries") if isinstance(payload, dict) else None
+    if not isinstance(entries, dict) or "__dirty__" in entries or len(entries) > MAX_STATICS_ENTRIES or not all(
+            isinstance(entry, dict) for entry in entries.values()):
+        raise ValueError("invalid or oversized statics entries")
+    return payload
+
+
 def _read_analysis_statics_cache(path: Path, inputs_fingerprint: str) -> dict[str, Any]:
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        payload = _read_statics_document(path)
+    except (OSError, ValueError, RecursionError):
         return {}
     if (
         not isinstance(payload, dict)
@@ -849,7 +873,13 @@ def _load_analysis_statics_cache(inputs_fingerprint: str | None = None) -> dict[
                if getattr(sys, "frozen", False) else {})
     # A valid local update wins; an old or partial local cache cannot hide
     # matching shipped entries. Both sources pass the same identity checks.
-    entries.update(_read_analysis_statics_cache(ANALYSIS_STATICS_CACHE_PATH, inputs_fingerprint))
+    local = _read_analysis_statics_cache(ANALYSIS_STATICS_CACHE_PATH, inputs_fingerprint)
+    if not entries or not local:
+        return entries or local
+    entries.update(local)
+    if (len(entries) > MAX_STATICS_ENTRIES or
+            len(json.dumps(entries, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > MAX_STATICS_BYTES):
+        return local
     return entries
 
 
@@ -867,7 +897,7 @@ except OSError:
 
 def _refresh_analysis_statics_cache_if_newer() -> None:
     """Refresh a live server when an external bake publishes a newer cache."""
-    global ANALYSIS_STATICS_CACHE_MTIME_NS
+    global ANALYSIS_STATICS_CACHE, ANALYSIS_STATICS_CACHE_MTIME_NS
     try:
         mtime = ANALYSIS_STATICS_CACHE_PATH.stat().st_mtime_ns
     except OSError:
@@ -881,97 +911,15 @@ def _refresh_analysis_statics_cache_if_newer() -> None:
         return
     loaded = _load_analysis_statics_cache(ANALYSIS_STATICS_RUNTIME_INPUTS)
     ANALYSIS_STATICS_CACHE_MTIME_NS = mtime
-    if loaded:
-        ANALYSIS_STATICS_CACHE.clear()
-        ANALYSIS_STATICS_CACHE.update(loaded)
+    ANALYSIS_STATICS_CACHE = loaded
 
 
-def _persist_analysis_statics_cache() -> None:
-    """缓存有新条目时落盘（原子替换，避免中断写坏）。
-
-    F14（审计修复）：持久化现在受 `_ANALYSIS_STATICS_PERSISTENCE` 开关控制。
-    烘焙 worker 通过 ``_disable_analysis_statics_persistence()`` 上下文把
-    共享主缓存的写路径整体关闭——worker 进程内的 ``analyze_payload()`` 不再
-    能间接把条目写进共享缓存文件（旧行为：worker 调用
-    ``app.analyze_payload`` → ``_persist_analysis_statics_cache()`` 无条件
-    落盘，绕过了「只写分片」的注释承诺）。只有父进程在显式合并阶段重新
-    打开持久化，单次写入主缓存。
-    """
-    global ANALYSIS_STATICS_CACHE_MTIME_NS
-    if not ANALYSIS_STATICS_PERSISTENCE.enabled:
-        return
-    if not ANALYSIS_STATICS_CACHE.pop("__dirty__", None):
-        return
-    try:
-        inputs_fingerprint = _analysis_inputs_fingerprint()
-    except SimulationError:
-        # 依赖缺失时既不能读旧缓存也不能写入新缓存：放弃本次持久化，
-        # 下次启动（依赖恢复后）自然整体失效重算。
-        return
-    if inputs_fingerprint != ANALYSIS_STATICS_RUNTIME_INPUTS:
-        # A running preview may still hold code from before a workspace update.
-        # It cannot label those in-memory results with the new on-disk engine.
-        return
-    disk_entries = _load_analysis_statics_cache(inputs_fingerprint)
-    disk_entries.update({key:value for key,value in ANALYSIS_STATICS_CACHE.items()
-                         if isinstance(value,dict)})
-    ANALYSIS_STATICS_CACHE.update(disk_entries)
-    payload = {
-        "buildLabel": EXPORTS.get("buildLabel"),
-        "stances": _stances_fingerprint(),
-        "inputs": inputs_fingerprint,
-        "cacheVersion": ANALYSIS_STATICS_CACHE_VERSION,
-        "entries": {key: value for key, value in ANALYSIS_STATICS_CACHE.items() if isinstance(value, dict)},
-    }
-    try:
-        ANALYSIS_STATICS_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = ANALYSIS_STATICS_CACHE_PATH.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-        tmp.replace(ANALYSIS_STATICS_CACHE_PATH)
-        ANALYSIS_STATICS_CACHE_MTIME_NS = ANALYSIS_STATICS_CACHE_PATH.stat().st_mtime_ns
-    except OSError:
-        pass  # 缓存写不进去不影响解算，下次启动重算即可
+def _persist_analysis_statics_cache():
+    """Compatibility hook for older offline callers. Publication belongs to the bake tool."""
 
 
-class _AnalysisStaticsPersistence:
-    """进程内开关：共享主缓存持久化是否可用（F14）。
-
-    默认开启（正常请求路径行为不变）。烘焙 worker 在进程入口处进入
-    ``_disable_analysis_statics_persistence()`` 上下文，此后该进程内所有
-    ``_persist_analysis_statics_cache()`` 调用都是 no-op。这不是线程锁——
-    worker 是独立进程，开关生命周期与进程一致。
-    """
-
-    def __init__(self) -> None:
-        self.enabled = True
-
-    def __enter__(self) -> "_AnalysisStaticsPersistence":
-        self.enabled = False
-        return self
-
-    def __exit__(self, *_exc: Any) -> None:
-        self.enabled = True
-
-
-ANALYSIS_STATICS_PERSISTENCE = _AnalysisStaticsPersistence()
-
-
-def _disable_analysis_statics_persistence() -> _AnalysisStaticsPersistence:
-    """Disable the shared persistence guard (F14) and return it.
-
-    This flips the PROCESS-WIDE ``ANALYSIS_STATICS_PERSISTENCE`` flag off and
-    returns that same object, so every ``_persist_analysis_statics_cache()``
-    call in this process becomes a no-op.  Bake workers call this once at
-    process start::
-
-        guard = app._disable_analysis_statics_persistence()
-        ... run all app.analyze_payload() calls ...
-        # nothing is persisted by this process
-
-    The parent process never calls this; it performs the single merge write.
-    """
-    ANALYSIS_STATICS_PERSISTENCE.enabled = False
-    return ANALYSIS_STATICS_PERSISTENCE
+def _disable_analysis_statics_persistence():
+    return nullcontext()
 
 
 def _load_enemy_override_payload() -> Mapping[str, Any]:
@@ -1039,25 +987,38 @@ def engine_settings() -> dict[str, Any]:
     return {"compute": parallel.SCHEDULER.snapshot()}
 
 
+def _atomic_write(path: Path, data: bytes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write(data)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
 def update_engine_settings(payload: Any) -> dict[str, Any]:
     compute = payload.get("compute") if isinstance(payload, Mapping) else None
     if not isinstance(compute, Mapping):
         raise ValueError("settings must carry a compute object")
+    if set(payload) != {"compute"} or not compute or set(compute) - {"workers", "lowPriority"}:
+        raise ValueError("unknown or missing settings")
     workers, low = compute.get("workers"), compute.get("lowPriority")
-    if workers is not None and (isinstance(workers, bool) or not isinstance(workers, int)
+    if "workers" in compute and (isinstance(workers, bool) or not isinstance(workers, int)
                                 or not 1 <= workers <= parallel.logical_core_count()):
         raise ValueError(f"compute.workers must be 1-{parallel.logical_core_count()}")
-    if low is not None and not isinstance(low, bool):
+    if "lowPriority" in compute and not isinstance(low, bool):
         raise ValueError("compute.lowPriority must be a boolean")
     with _ENGINE_SETTINGS_LOCK:
-        parallel.configure(workers, low)
+        current = parallel.SCHEDULER.snapshot()
+        desired = {"workers": current["workers"] if workers is None else workers,
+                   "lowPriority": current["lowPriority"] if low is None else low}
+        _atomic_write(ENGINE_SETTINGS_PATH, json.dumps({"compute": desired}).encode("utf-8"))
+        parallel.configure(desired["workers"], desired["lowPriority"])
         snapshot = parallel.SCHEDULER.snapshot()
-        try:
-            ENGINE_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-            ENGINE_SETTINGS_PATH.write_text(json.dumps({"compute": {
-                "workers": snapshot["workers"], "lowPriority": snapshot["lowPriority"]}}), encoding="utf-8")
-        except OSError:
-            pass  # Read-only location: the setting still holds for this session.
     return {"compute": snapshot}
 
 
@@ -1109,28 +1070,18 @@ def _live_superseded(payload: Any) -> Callable[[], bool] | None:
     return lambda: _LIVE_SEQ.get(channel, seq) > seq
 
 
-# Build-page requests waiting for the engine. A running riven analysis checks
-# this at each search heartbeat and lets them run before it continues, so the
-# build page does not freeze behind a multi-minute analysis.
-_ENGINE_WAITING = 0
-_ENGINE_WAITING_CHANGED = threading.Condition()
-# Set while an analysis runs, including while it has handed the engine over:
-# a second analysis must still be refused rather than slip in.
-_ANALYSIS_ACTIVE = threading.Event()
+class EngineBusy(SimulationError):
+    pass
+
+
+class ProgressRateLimited(SimulationError):
+    pass
 
 
 @contextmanager
 def _engine_lock():
-    """ANALYZE_LOCK, skipping a live request that was replaced while it queued."""
-    global _ENGINE_WAITING
-    with _ENGINE_WAITING_CHANGED:
-        _ENGINE_WAITING += 1
-    try:
-        ANALYZE_LOCK.acquire()
-    finally:
-        with _ENGINE_WAITING_CHANGED:
-            _ENGINE_WAITING -= 1
-            _ENGINE_WAITING_CHANGED.notify_all()
+    if not ANALYZE_LOCK.acquire(blocking=False):
+        raise EngineBusy("本地引擎正在计算其他请求，请待其完成后重试")
     try:
         check_cancelled()
         yield
@@ -1138,34 +1089,20 @@ def _engine_lock():
         ANALYZE_LOCK.release()
 
 
-def _hand_engine_to_waiting() -> None:
-    """The analysis' heartbeat hook: it holds ANALYZE_LOCK between two
-    evaluations, where no engine state is half-built (the caches are keyed by
-    content), so waiting build-page requests may run there."""
-    if not _ENGINE_WAITING:
-        return
-    ANALYZE_LOCK.release()
-    try:
-        with _ENGINE_WAITING_CHANGED:
-            _ENGINE_WAITING_CHANGED.wait_for(lambda: _ENGINE_WAITING == 0, timeout=5.0)
-    finally:
-        ANALYZE_LOCK.acquire()
+_interactive_analysis_gate = _engine_lock
+_HTTP_COMPUTE_SLOT = threading.BoundedSemaphore(1)
+_HTTP_PROGRESS = ContextVar("http_progress", default=False)
 
 
 @contextmanager
-def _interactive_analysis_gate():
-    # A second request must not sit silently behind an expensive search and
-    # make its own elapsed timer look like another stuck calculation.
-    if _ANALYSIS_ACTIVE.is_set() or not ANALYZE_LOCK.acquire(blocking=False):
-        raise SimulationError('本地引擎正在计算其他请求，请待其完成后重试')
-    _ANALYSIS_ACTIVE.set()
-    hand_over = SEARCH_YIELD.set(_hand_engine_to_waiting)
+def _http_compute_slot():
+    if not _HTTP_COMPUTE_SLOT.acquire(blocking=False):
+        raise EngineBusy("计算工位已占用")
     try:
         yield
     finally:
-        SEARCH_YIELD.reset(hand_over)
-        _ANALYSIS_ACTIVE.clear()
-        ANALYZE_LOCK.release()
+        _HTTP_COMPUTE_SLOT.release()
+
 
 # ── 分析进度注册表（前端进度条数据源）───────────────────────────────────
 # 长分析（deep 档 1-3 分钟）期间前端轮询 /api/analyze/progress?id=<token>
@@ -1173,6 +1110,9 @@ def _interactive_analysis_gate():
 # 供迟到查询，随后惰性清理。
 _ANALYZE_STAGES = ("baseline", "actual", "calibration", "recommendation", "optimal", "quality", "payload")
 _ANALYZE_PROGRESS: dict[str, dict[str, Any]] = {}
+_FINISHED_PROGRESS: OrderedDict[str, dict[str, Any]] = OrderedDict()
+MAX_FINISHED_PROGRESS = 128
+_PROGRESS_CREATIONS = deque()
 _ANALYZE_PROGRESS_LOCK = threading.Lock()
 _ANALYZE_PROGRESS_TTL = 600.0
 
@@ -1187,8 +1127,9 @@ def _progress_token_for(payload: Mapping[str, Any]) -> str | None:
 
 def _report_analysis_progress(token: str, stage: str) -> None:
     stage, _, evaluations = stage.partition('|')
-    now = time.time()
     with _ANALYZE_PROGRESS_LOCK:
+        now = time.monotonic()
+        _expire_progress(now)
         entry = _ANALYZE_PROGRESS.get(token)
         if entry is None:
             return
@@ -1204,15 +1145,17 @@ def _report_analysis_progress(token: str, stage: str) -> None:
 
 
 def _begin_analysis_progress(token: str) -> None:
-    now = time.time()
     with _ANALYZE_PROGRESS_LOCK:
-        # 惰性清理过期条目。
-        expired = [
-            key for key, row in _ANALYZE_PROGRESS.items()
-            if row.get("done") and now - float(row.get("finishedAt") or 0) > _ANALYZE_PROGRESS_TTL
-        ]
-        for key in expired:
-            _ANALYZE_PROGRESS.pop(key, None)
+        now = time.monotonic()
+        _expire_progress(now)
+        if token in _ANALYZE_PROGRESS or token in _FINISHED_PROGRESS:
+            raise SimulationError("progressToken is already in use")
+        if _HTTP_PROGRESS.get():
+            while _PROGRESS_CREATIONS and now - _PROGRESS_CREATIONS[0] >= 60:
+                _PROGRESS_CREATIONS.popleft()
+            if len(_PROGRESS_CREATIONS) >= 32:
+                raise ProgressRateLimited("too many progress tokens per minute")
+            _PROGRESS_CREATIONS.append(now)
         _ANALYZE_PROGRESS[token] = {
             "stages": [],
             "stageIndex": 0,
@@ -1230,7 +1173,27 @@ def _finish_analysis_progress(token: str, error: str | None = None) -> None:
             return
         entry["done"] = True
         entry["error"] = error
-        entry["finishedAt"] = time.time()
+        now = time.monotonic()
+        entry["finishedAt"] = now
+        _expire_progress(now)
+        _FINISHED_PROGRESS[token] = _ANALYZE_PROGRESS.pop(token)
+        if len(_FINISHED_PROGRESS) > MAX_FINISHED_PROGRESS:
+            _FINISHED_PROGRESS.popitem(last=False)
+
+
+def _expire_progress(now):
+    while _FINISHED_PROGRESS:
+        oldest = next(iter(_FINISHED_PROGRESS.values()))
+        if now - oldest["finishedAt"] < _ANALYZE_PROGRESS_TTL:
+            break
+        _FINISHED_PROGRESS.popitem(last=False)
+
+
+def _read_progress(token):
+    with _ANALYZE_PROGRESS_LOCK:
+        _expire_progress(time.monotonic())
+        entry = _ANALYZE_PROGRESS.get(token) or _FINISHED_PROGRESS.get(token)
+        return dict(entry) if entry else None
 
 
 def _finite_positive(value: Any) -> float | None:
@@ -3350,11 +3313,143 @@ def _benchmark_target_context(stance_multiplier: float = 1.0, status_rate_multip
     }
 
 
+_ENHANCEMENTS = set("eximus archimedea empowered playerCount magneticStacks noOverguard shieldOverride".split())
+_STRIPS = set("armourStrip armorStrip elementalArmourStrip elementalArmorStrip".split())
+_TARGET_FIELDS = set("enemy level steelPath windowSeconds headshotChance hitLocation enemyEnhancements enhancements "
+                     "damageModel defenseSnapshot customDefense".split()) | _ENHANCEMENTS | _STRIPS
+_SCENARIO_FIELDS = set("aiming incarnonCycle heavyAttack distance nearestEnemyDistance cloaked comboTier triggerPolicy "
+                       "detonationDelaySeconds detonationBatchSize combatState modelSpread companionPlayerStacks".split())
+_ANALYSIS_FIELDS = _TARGET_FIELDS | _SCENARIO_FIELDS | set(
+    "weapon weaponType disposition sourceWeapon sourceDisposition stats profile benchmarkTarget scenario "
+    "fireMode metric elementTarget meleeRoute meleeCombo stancePath exilus specialSlotPolarities rivenCard "
+    "rank slotCount autoIncarnon autoExilus autoArcane "
+    "arcanes incarnonChoices innateElement progenitorElement innateElementValue progenitorBonus kitgunParts "
+    "timelineSeconds requiredMods forbiddenMods minFill maxFill includeReoptimizedContributions "
+    "progressToken liveSeq liveChannel _searchBudgetSeconds _reuseIncarnonWitness _useBakedIncarnonBaselines".split())
+
+
+def _check_fields(value, fields, label):
+    if not isinstance(value, Mapping):
+        raise SimulationError(f"{label} must be an object")
+    if not all(isinstance(k, str) for k in value):
+        raise SimulationError(f"{label} requires string keys")
+    unknown = value.keys() - fields
+    if unknown:
+        raise SimulationError(f"{label} has unsupported fields: " + ", ".join(sorted(unknown)))
+
+
+_TEXT_FIELDS = set("weapon weaponType sourceWeapon profile metric elementTarget meleeRoute meleeCombo stancePath "
+                   "innateElement progenitorElement enemy hitLocation damageModel triggerPolicy path query label unit "
+                   "code polarity mode liveChannel".split())
+_INT_FIELDS = set("rank slotCount stacks level fireMode comboTier minFill maxFill liveSeq detonationBatchSize playerCount "
+                  "magneticStacks".split())
+_BOOL_FIELDS = set("negative autoIncarnon autoExilus autoArcane heavyAttack aiming incarnonCycle cloaked modelSpread companionPlayerStacks steelPath "
+                   "noOverguard eximus archimedea empowered".split())
+_NUM_FIELDS = set("value low high uptime triggerRate timelineSeconds distance nearestEnemyDistance detonationDelaySeconds "
+                  "windowSeconds headshotChance disposition sourceDisposition innateElementValue progenitorBonus "
+                  "shieldOverride".split()) | _STRIPS
+
+
+def _validate_analysis_scalars(payload):
+    objects = [payload, payload.get("benchmarkTarget"), payload.get("scenario"), payload.get("rivenCard"),
+               payload.get("exilus"), *(payload.get("arcanes") or []), *(payload.get("stats") or [])]
+    for row in objects:
+        for key, value in (row or {}).items():
+            if value is None:
+                continue
+            if key in _TEXT_FIELDS and not isinstance(value, str):
+                raise SimulationError(f"{key} must be text")
+            if key in _INT_FIELDS and type(value) is not int:
+                raise SimulationError(f"{key} must be an integer")
+            if key in _BOOL_FIELDS and type(value) is not bool:
+                raise SimulationError(f"{key} must be boolean")
+            if key in _NUM_FIELDS:
+                _manual_number(value, key)
+    if payload.get("specialSlotPolarities") and any(v is not None and not isinstance(v, str)
+            for v in payload["specialSlotPolarities"].values()):
+        raise SimulationError("invalid special slot polarity")
+
+
+def _validate_analysis(payload):
+    _check_fields(payload, _ANALYSIS_FIELDS, "analysis")
+    for key in ("_reuseIncarnonWitness", "_useBakedIncarnonBaselines", "includeReoptimizedContributions"):
+        if key in payload and not isinstance(payload[key], bool):
+            raise SimulationError(f"{key} must be boolean")
+    for key, low, high in (("rank", 0, 8), ("slotCount", 1, 8)):
+        if key in payload:
+            _manual_int(payload[key], key, low=low, high=high)
+    if "progressToken" in payload and _progress_token_for(payload) is None:
+        raise SimulationError("progressToken must have 1-64 characters")
+    for field, allowed in (
+        ("scenario", _SCENARIO_FIELDS | _STRIPS | _ENHANCEMENTS | {"headshotChance"}),
+        ("benchmarkTarget", _TARGET_FIELDS | {"path"}),
+        ("exilus", {"mode", "path", "query", "rank"}),
+        ("specialSlotPolarities", {"stance", "exilus"}), ("rivenCard", {"rank", "polarity"}),
+    ):
+        if payload.get(field) is not None:
+            _check_fields(payload[field], allowed, field)
+    for field, allowed in (("stats", {"code", "label", "unit", "value", "negative", "low", "high"}),
+                           ("arcanes", {"path", "query", "rank", "stacks", "uptime", "triggerRate"})):
+        rows = payload.get(field)
+        if rows is not None:
+            if not isinstance(rows, list) or len(rows) > 4:
+                raise SimulationError(f"{field} must be an array of up to four objects")
+            for row in rows:
+                _check_fields(row, allowed, field)
+                if any(isinstance(v, (dict, list)) for v in row.values()):
+                    raise SimulationError(f"invalid {field} value")
+    for source in (payload, payload.get("benchmarkTarget") or {}):
+        if source.get("hitLocation") is not None and source["hitLocation"] not in ("body", "head"):
+            raise SimulationError("hitLocation must be body or head")
+        for key in ("enhancements", "enemyEnhancements"):
+            if source.get(key) is not None:
+                _check_fields(source[key], _ENHANCEMENTS | {"healthScale", "auraArmourReduction", "auraShieldReduction"}, key)
+                _enemy_enhancement_options(source[key])
+        for key in ("defenseSnapshot", "customDefense"):
+            if source.get(key) is not None:
+                _custom_enemy_snapshot(source[key])
+    choices = payload.get("incarnonChoices")
+    if choices is not None:
+        if not isinstance(choices, Mapping) or any(optimizer._tier_number(k) not in (2, 3, 4, 5)
+                or not isinstance(v, str) or not v.strip() for k, v in choices.items()):
+            raise SimulationError("invalid incarnonChoices")
+    for key in ("kitgunParts", "requiredMods", "forbiddenMods"):
+        if payload.get(key) is not None and (not isinstance(payload[key], list) or
+                any(not isinstance(v, str) or not v.strip() for v in payload[key])):
+            raise SimulationError(f"{key} requires an array of strings")
+    containers = {"scenario", "benchmarkTarget", "arcanes", "stats", "exilus", "specialSlotPolarities",
+                  "rivenCard", "incarnonChoices", "combatState", "defenseSnapshot", "customDefense",
+                  "enemyEnhancements", "enhancements", "kitgunParts", "requiredMods", "forbiddenMods"}
+    if any(isinstance(v, (dict, list)) for k, v in payload.items() if k not in containers):
+        raise SimulationError("invalid analysis field value")
+    if "combatState" in payload:
+        Scenario(combat_state=payload["combatState"])
+    _validate_analysis_scalars(payload)
+    optimizer._requested_scenario(_loadout_target_fields(payload), "killsPerMinute")
+
+
 def analyze_payload(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, Mapping):
-        raise SimulationError("request body must be a JSON object")
+        raise SimulationError("analysis must be an object")
+    with _interactive_analysis_gate(), compute_scope(payload):
+        _validate_analysis(payload)
+        progress_token = _progress_token_for(payload)
+        if progress_token is not None:
+            _begin_analysis_progress(progress_token)
+        try:
+            _refresh_analysis_statics_cache_if_newer()
+            result = _run_analysis(payload, ANALYSIS_STATICS_CACHE, progress_token=progress_token)
+        except BaseException as exc:
+            if progress_token is not None:
+                _finish_analysis_progress(progress_token, str(exc) or type(exc).__name__)
+            raise
+        if progress_token is not None:
+            _finish_analysis_progress(progress_token)
+        return result
+
+
+def _run_analysis(payload, statics, *, progress_token=None, offline=False):
     request = dict(payload)
-    _refresh_analysis_statics_cache_if_newer()
     legacy = request.get("disposition") is None and request.get("sourceWeapon")
     weapon_path = request.get("sourceWeapon") if legacy else request.get("weapon")
     if not isinstance(weapon_path, str) or not weapon_path.strip():
@@ -3567,48 +3662,35 @@ def analyze_payload(payload: Any) -> dict[str, Any]:
             engine_request,
             weapon_record=analysis_record if innate_selection is not None or special_override else assembled_record,
             stance=analysis_stance,
-            statics_cache=ANALYSIS_STATICS_CACHE,
+            statics_cache=statics if offline else deepcopy(statics),
             progress_hook=_stage_hook,
             **options,
         )
-    # 进度令牌：前端在 payload 里声明 progressToken 时注册进度心跳，
-    # analyze_riven_request 的阶段边界回调更新注册表，前端轮询读取。
-    progress_token = _progress_token_for(payload)
-    if progress_token is not None:
-        _begin_analysis_progress(progress_token)
-
     def _stage_hook(stage: str) -> None:
         if progress_token is not None:
             _report_analysis_progress(progress_token, stage)
 
-    try:
-        with _interactive_analysis_gate():
-            # Transport remaining time is not part of a completed answer's identity.
-            cache_request = {k:v for k,v in engine_request.items() if k != '_searchBudgetSeconds'}
-            result_key = json.dumps({'request':cache_request, 'record':analysis_record,
-                'stance':analysis_stance, 'inputs':ANALYSIS_STATICS_RUNTIME_INPUTS,
-                'cacheVersion':ANALYSIS_STATICS_CACHE_VERSION}, sort_keys=True, ensure_ascii=False)
-            cached_result = _ANALYSIS_RESULTS.get(result_key)
-            if cached_result is not None and not request.get('_bakeStaticsOnly'):
-                _ANALYSIS_RESULTS.move_to_end(result_key)
-                result = deepcopy(cached_result)
-                result['responseCache'] = 'exact-request-hit'
-            else:
-                result = solve_analysis(**({"exilus_selector": select_exilus} if auto_exilus else {}))
-                if exilus_raw is not None:
-                    result.setdefault("exilus", None)
-                _persist_analysis_statics_cache()
-                if not request.get('_bakeStaticsOnly') and not (result.get('searchWork') or {}).get('limited'):
-                    _ANALYSIS_RESULTS[result_key] = deepcopy(result)
-                    while len(_ANALYSIS_RESULTS) > 32:
-                        _ANALYSIS_RESULTS.popitem(last=False)
-                result['responseCache'] = 'miss'
-    except BaseException as exc:
-        if progress_token is not None:
-            _finish_analysis_progress(progress_token, str(exc) or type(exc).__name__)
-        raise
-    if progress_token is not None:
-        _finish_analysis_progress(progress_token)
+    # Transport remaining time is not part of a completed answer's identity.
+    cache_request = {k:v for k,v in engine_request.items() if k != '_searchBudgetSeconds'}
+    result_key = json.dumps({'request':cache_request, 'record':analysis_record,
+        'stance':analysis_stance, 'inputs':ANALYSIS_STATICS_RUNTIME_INPUTS,
+        'cacheVersion':ANALYSIS_STATICS_CACHE_VERSION}, sort_keys=True, ensure_ascii=False)
+    check_cancelled()
+    cached_result = None if offline else _ANALYSIS_RESULTS.get(result_key)
+    if cached_result is not None:
+        _ANALYSIS_RESULTS.move_to_end(result_key)
+        result = deepcopy(cached_result)
+        result['responseCache'] = 'exact-request-hit'
+    else:
+        result = solve_analysis(**({"exilus_selector": select_exilus} if auto_exilus else {}))
+        if exilus_raw is not None:
+            result.setdefault("exilus", None)
+        if not offline and not (result.get('searchWork') or {}).get('limited'):
+            check_cancelled()
+            _ANALYSIS_RESULTS[result_key] = deepcopy(result)
+            while len(_ANALYSIS_RESULTS) > 32:
+                _ANALYSIS_RESULTS.popitem(last=False)
+        result['responseCache'] = 'miss'
     result.pop("projection", None)
     weapon_mechanics = WEAPON_MECHANICS_OVERRIDES.get("weapons", {}).get(
         str((result.get("weapon") or {}).get("path") or weapon.get("path") or "")
@@ -3797,6 +3879,7 @@ def build_weapon_route(payload: Any) -> dict[str, Any]:
         frozen = json.dumps(result, ensure_ascii=False)
     except (TypeError, ValueError):
         return result
+    check_cancelled()
     with _BUILD_RESULTS_LOCK:
         _BUILD_RESULTS[key] = frozen
         while len(_BUILD_RESULTS) > _BUILD_RESULTS_MAX:
@@ -4037,6 +4120,7 @@ def _exalted_context(payload: Mapping[str, Any], weapon: Mapping[str, Any]) -> d
 
 def warframe_calculate_payload(payload: Any) -> dict[str, Any]:
     """Warframe build plus a live summary of the frame's exalted weapons."""
+    check_cancelled(1)
     result = WARFRAME_ENGINE.calculate(payload)
     frame_id = (result.get("frame") or {}).get("id") or (payload.get("frameId") if isinstance(payload, Mapping) else None)
     summaries = []
@@ -4816,10 +4900,15 @@ _TRAIT_MATRIX_RESULTS_MAX = 24
 
 def trait_matrix_payload(payload: Any) -> dict[str, Any]:
     """Calculate all legal single-trait trials for the selected loadout context."""
-    from wfarsenal import trait_matrix
-
     if not isinstance(payload, Mapping):
         raise SimulationError("request body must be a JSON object")
+    with compute_scope(payload):
+        return _trait_matrix(payload)
+
+
+def _trait_matrix(payload):
+    from wfarsenal import trait_matrix
+
     roll = payload.get("roll", "both")
     if roll not in ("3+1-", "2+1-", "both"):
         raise SimulationError("roll must be 3+1-, 2+1- or both")
@@ -4865,6 +4954,7 @@ def trait_matrix_payload(payload: Any) -> dict[str, Any]:
     for field, low, high in (("headshotChance", 0.0, 1.0), ("windowSeconds", 0.1, 600.0)):
         request[field] = _manual_number(request[field], field, low=low, high=high)
     key = json.dumps(request, sort_keys=True, ensure_ascii=False, allow_nan=False)
+    check_cancelled()
     with _TRAIT_MATRIX_RESULTS_LOCK:
         frozen = _TRAIT_MATRIX_RESULTS.get(key)
         if frozen is not None:
@@ -4896,6 +4986,7 @@ def trait_matrix_payload(payload: Any) -> dict[str, Any]:
             "build": build,
             "matrix": matrix,
         }
+        check_cancelled()
         frozen = json.dumps(result, ensure_ascii=False, allow_nan=False)
         with _TRAIT_MATRIX_RESULTS_LOCK:
             _TRAIT_MATRIX_RESULTS[key] = frozen
@@ -5403,6 +5494,7 @@ def _sentinel_weapon_effects(payload: Mapping[str, Any], weapon: Mapping[str, An
 def sentinel_evaluate_payload(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, Mapping):
         raise SimulationError("request body must be a JSON object")
+    check_cancelled(1)
     return sentinel_body.evaluate(payload.get("sentinel", payload), reactor=payload.get("reactor", True) is not False)
 
 
@@ -5582,7 +5674,6 @@ def _analysis_benchmark(request):
             _manual_bool(raw[key], f"benchmarkTarget.{key}")
     if "enemyEnhancements" in merged:
         enhancements = merged["enemyEnhancements"]
-        from wfarsenal.damage import _enemy_enhancement_options
         try:
             normalized = _enemy_enhancement_options(enhancements)
         except (TypeError, ValueError) as exc:
@@ -6994,6 +7085,8 @@ def simulate_manual_payload(payload: Any) -> dict[str, Any]:
                         "enhancements": _replay_ctx["enemy_enhancements"],
                     },
                 }
+    except ReplayLimitError:
+        raise
     except (SimulationError, TypeError, ValueError):
         # 回放是增强数据；主解算结果不受影响。
         pass
@@ -7581,6 +7674,7 @@ def part_values_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
         "evaluations": len(values),
         "seconds": round(time.perf_counter() - started, 2),
     }
+    check_cancelled()
     _PART_VALUES_CACHE[cache_key] = result
     while len(_PART_VALUES_CACHE) > 16:
         _PART_VALUES_CACHE.popitem(last=False)
@@ -7654,7 +7748,14 @@ def arena_start_payload(payload):
         raise SimulationError("arena request must be an object")
     # The job snapshots the request before preparation; the UI is free to keep editing.
     frozen = deepcopy(dict(payload))
-    return JOBS.start(lambda: _arena_context(frozen))
+    budget = ComputeBudget(payload)
+    if not _HTTP_COMPUTE_SLOT.acquire(blocking=False):
+        raise EngineBusy("计算工位已占用")
+    try:
+        return JOBS.start(lambda: _arena_context(frozen), budget=budget, on_finish=_HTTP_COMPUTE_SLOT.release)
+    except BaseException:
+        _HTTP_COMPUTE_SLOT.release()
+        raise
 
 
 def arena_cancel_payload(payload):
@@ -7671,11 +7772,12 @@ def arena_standing_point_payload(payload):
                                    enemy_profile="enemy-gap" if payload.get("npcShortGap", True) else "enemy")
 
 
-class PortableHandler(BaseHTTPRequestHandler):
+class PortableHandler(BoundedHandlerMixin, BaseHTTPRequestHandler):
+    max_request_bytes = MAX_REQUEST_BYTES
     server_version = "Warframe-Weapon-Loadout-Build/2"
 
     def log_message(self, format: str, *args: Any) -> None:
-        print(f"[{self.log_date_time_string()}] {format % args}")
+        super().log_message(format, *args)
 
     def do_GET(self) -> None:
         path = urlsplit(self.path).path
@@ -7733,16 +7835,13 @@ class PortableHandler(BaseHTTPRequestHandler):
         if path == "/api/analyze/progress":
             query = parse_qs(urlsplit(self.path).query)
             token = (query.get("id") or [""])[0]
-            with _ANALYZE_PROGRESS_LOCK:
-                entry = _ANALYZE_PROGRESS.get(token)
-                if entry is not None:
-                    entry = dict(entry)
+            entry = _read_progress(token)
             if entry is None:
                 self._send_error(HTTPStatus.NOT_FOUND, "unknown_token", "no progress entry for this token")
                 return
-            now = time.time()
-            elapsed = max(now - float(entry.get("startedAt") or now), 0.0)
-            since_beat = max(now - float(entry.get("lastBeat") or now), 0.0)
+            now = time.monotonic()
+            elapsed = max(now - entry["startedAt"], 0.0)
+            since_beat = max(now - entry["lastBeat"], 0.0)
             total_stages = len(_ANALYZE_STAGES)
             stage_index = int(entry.get("stageIndex") or 0)
             self._send_json(
@@ -7802,15 +7901,34 @@ class PortableHandler(BaseHTTPRequestHandler):
             )
             return
         try:
-            payload = json.loads(self.rfile.read(length).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            body = self.rfile.read(length)
+            if len(body) != length:
+                raise ValueError("incomplete body")
+            payload = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             self._send_error(HTTPStatus.BAD_REQUEST, "invalid_json", str(exc))
             return
+        progress_context = _HTTP_PROGRESS.set(True)
         cancel_token = SEARCH_CANCEL.set(_live_superseded(payload))
-        # The riven analysis queues behind the build page's jobs on the shared pool.
         priority_token = parallel.PRIORITY.set(parallel.ANALYSIS if path == "/api/analyze" else parallel.INTERACTIVE)
         try:
-            result = analyze(payload)
+            # The arena worker owns its slot and deadline until its job exits.
+            synchronous = path not in ("/api/arena/jobs", "/api/arena/cancel")
+            slot = _http_compute_slot() if synchronous else nullcontext()
+            scope = compute_scope(payload if isinstance(payload, Mapping) else {}) if synchronous else nullcontext()
+            with slot, scope:
+                result = analyze(payload)
+                if not (result.get("searchWork") or {}).get("limited"):
+                    check_cancelled()
+        except EngineBusy as exc:
+            self._send_error(503, "engine_busy", str(exc))
+            return
+        except ProgressRateLimited as exc:
+            self._send_error(429, "progress_rate_limited", str(exc))
+            return
+        except BudgetExhausted as exc:
+            self._send_error(503, "compute_budget_exhausted", str(exc))
+            return
         except SearchCancelled:
             self._send_error(HTTPStatus.CONFLICT, "superseded", "a newer request from this page replaced this one")
             return
@@ -7823,7 +7941,7 @@ class PortableHandler(BaseHTTPRequestHandler):
                 extra,
             )
             return
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError, RecursionError) as exc:
             self._send_error(
                 HTTPStatus.UNPROCESSABLE_ENTITY,
                 "invalid_request",
@@ -7841,15 +7959,30 @@ class PortableHandler(BaseHTTPRequestHandler):
         finally:
             parallel.PRIORITY.reset(priority_token)
             SEARCH_CANCEL.reset(cancel_token)
+            _HTTP_PROGRESS.reset(progress_context)
         self._send_json(HTTPStatus.OK, result, cache="no-store")
 
     def _post_settings(self) -> None:
+        if not settings_authorized(self):
+            self._send_error(403, "forbidden", "local admin authorization required")
+            return
+        media = self.headers.get_all("Content-Type", [])
+        if len(media) != 1 or not re.fullmatch(r'application/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?',
+                                               media[0], re.I):
+            self._send_error(415, "unsupported_media_type", "application/json required")
+            return
         try:
             length = int(self.headers.get("Content-Length", ""))
             if not 0 < length <= 4096:
                 raise ValueError("settings body must be 1-4096 bytes")
-            result = update_engine_settings(json.loads(self.rfile.read(length).decode("utf-8")))
-        except (ValueError, TypeError, UnicodeDecodeError) as exc:
+            body = self.rfile.read(length)
+            if len(body) != length:
+                raise ValueError("incomplete settings body")
+            result = update_engine_settings(json.loads(body.decode("utf-8")))
+        except OSError:
+            self._send_error(500, "settings_write_failed", "could not persist settings")
+            return
+        except (ValueError, TypeError, RecursionError) as exc:
             self._send_error(HTTPStatus.UNPROCESSABLE_ENTITY, "invalid_settings", str(exc))
             return
         self._send_json(HTTPStatus.OK, result, cache="no-store")
@@ -7961,8 +8094,15 @@ class PortableHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def create_server(host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((host, port), PortableHandler)
+def create_server(host="127.0.0.1", port=8765, handler=PortableHandler, *, local_admin=False):
+    server = loopback_server(host, port, handler)
+    if local_admin:
+        try:
+            enable_local_admin(server)
+        except BaseException:
+            server.server_close()
+            raise
+    return server
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -7970,13 +8110,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--local-admin", action="store_true", help="issue settings credentials on the local terminal")
     args = parser.parse_args(argv)
     if not 0 <= args.port <= 65535:
         parser.error("port must be between 0 and 65535")
 
     try:
-        server = create_server(args.host, args.port)
-    except OSError as exc:
+        server = create_server(args.host, args.port, local_admin=args.local_admin)
+    except (OSError, ValueError) as exc:
         print(f"Cannot start server on {args.host}:{args.port}: {exc}", file=sys.stderr)
         return 2
     host, port = server.server_address[:2]

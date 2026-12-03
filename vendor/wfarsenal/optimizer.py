@@ -1261,6 +1261,39 @@ def _route_neutral_branch(branch: Mapping[str, Any]) -> bool:
                or effect.upgrade_type.startswith(("AVATAR_", "SKILL_")) for effect in effects)
 
 
+def normalize_bake_routes(routes, weapon):
+    if not isinstance(routes, list) or len(routes) > 64:
+        raise SimulationError("a bake accepts at most 64 routes")
+    branches = {}
+    for row in (weapon.get("incarnon") or {}).get("tiers") or ():
+        tier = _tier_number(row.get("tier"))
+        if tier not in {2, 3, 4, 5} or not row.get("branches"):
+            continue
+        choices = {}
+        for position, branch in enumerate(row["branches"], start=1):
+            choice = branch.get("id") or branch["path"]
+            for alias in (choice, branch.get("path"), str(branch.get("index") or position)):
+                if alias:
+                    choices[alias] = choice
+        branches[tier] = choices
+    unique = {}
+    for route in routes:
+        if not isinstance(route, Mapping) or not branches:
+            raise SimulationError("bake routes require a weapon with selectable tiers")
+        normalized = {}
+        for key, value in route.items():
+            tier = _tier_number(key)
+            if (tier not in branches or tier in normalized or not isinstance(value, str)
+                    or value.strip() not in branches[tier]):
+                raise SimulationError("invalid baked Incarnon choice")
+            normalized[tier] = branches[tier][value.strip()]
+        if normalized.keys() != branches.keys():
+            raise SimulationError("a baked Incarnon route must select every tier")
+        identity = tuple(sorted(normalized.items()))
+        unique[identity] = {f"tier{tier}": value for tier, value in identity}
+    return list(unique.values())
+
+
 def _route_options(weapon: Mapping[str, Any], choices: Mapping[str, str]) -> list[tuple[str, list[str]]]:
     """Per selectable tier of a resolved route: the chosen branch and every
     other branch that can change a score. Tiers with nothing to compare are
@@ -2060,6 +2093,7 @@ def _score(
     projectile_events: Mapping[str, Any] | None = None,
     target_context: Mapping[str, Any] | None = None,
 ) -> float:
+    heartbeat(1)  # One objective score, including each independently scored hardness node.
     if metric in {'shotDamage','perShot','perHit','burstDps','attackDps','sustainedDps',
                   'targetSustainedDps','statusSustainedDps','totalSustainedDps','heavyDamage','heavyAttackDps'}:
         grimoire = _grimoire_metric_values(stats, target_context)
@@ -2669,7 +2703,7 @@ def _evaluate(
     reorder_elements: bool = True,
     required_damage_type: str | None = None,
 ) -> _Evaluation | None:
-    heartbeat(1)
+    heartbeat()
     if len(cards) + (1 if riven else 0) > slot_limit:
         return None
     from . import evaluation_cache
@@ -3178,7 +3212,7 @@ def _optimize(
                             break
                         key, future = in_flight.popleft()
                         layer_scores[key] = future.result()
-                        heartbeat(1)
+                        heartbeat()
                 finally:
                     for _key, future in in_flight:
                         future.cancel()  # a cancelled request's queued jobs never start
@@ -3358,7 +3392,7 @@ def _optimize(
         try:
             for future in futures:
                 outcome = future.result()
-                heartbeat(1)
+                heartbeat()
                 yield outcome
         finally:
             for future in futures:
@@ -3623,7 +3657,7 @@ def _best_fixed(
             try:
                 for index, future in enumerate(futures):
                     score = future.result()
-                    heartbeat(1)
+                    heartbeat()
                     if score is not None and (chosen is None or score > chosen_score):
                         chosen, chosen_score = index, score
             finally:
@@ -3693,7 +3727,7 @@ def _best_fixed_scores(
                 try:
                     for future in row:
                         score = future.result()
-                        heartbeat(1)
+                        heartbeat()
                         if score is not None and (best is None or score > best):
                             best = score
                 except Exception as exc:
@@ -4184,9 +4218,7 @@ def _recommend_positive(
     #   standard — 单词条粗排 + 头部组合枚举（shortlist 8）+ 边际贡献，
     #               _best_fixed 的子集枚举上限压到 5（2^5=32 而非 2^7=128）。
     #   deep     — 完整口径（现状）。
-    # No wall-clock cutoff: these rankings are weapon-level statics shared by
-    # every card, so they must not depend on machine load.
-    deadline = float("inf")
+    deadline = phase_deadline(math.inf)
     keep_cap = {"fast": 3, "standard": 5, "deep": None}[profile]
     # Archetype bases: a stat is worth what the build that uses it best makes
     # of it. Scoring every line on the no-Riven optimum alone undervalues
@@ -5048,6 +5080,7 @@ def analyze_riven_request(
     供 HTTP 层向前端报告分析进度；None 时零开销。
     """
     def _progress(stage: str) -> None:
+        heartbeat()
         if SESSION.get() is not None:
             SESSION.get()['stage'] = stage
         if progress_hook is not None:
@@ -5073,6 +5106,9 @@ def analyze_riven_request(
         if weapon_record is not None
         else resolve_record(exports["weapons"], weapon_query, kind="weapon")
     )
+    bake_routes = request.get("_bakeIncarnonBaselines")
+    if bake_routes is not None:
+        bake_routes = normalize_bake_routes(bake_routes, weapon_record)
     requested_type = request.get("weaponType")
     if requested_type not in (None, "") and not isinstance(requested_type, str):
         raise SimulationError("weaponType must be a string")
@@ -6023,17 +6059,19 @@ def analyze_riven_request(
             return None
         return build
 
-    bake_routes = request.get("_bakeIncarnonBaselines")
     if bake_routes is not None:
         if not (statics_only and route_statics_eligible and isinstance(bake_routes, list)):
             raise SimulationError("Incarnon baseline baking requires cacheable automatic standard statics")
         baked = dict(route_baselines) if isinstance(route_baselines, dict) else {}
+        validated = []
         for route in bake_routes:
-            if not isinstance(route, dict) or set(route) != set(resolved_choices):
+            if set(route) != set(resolved_choices):
                 raise SimulationError("a baked Incarnon baseline needs one valid choice per tier")
             card, selected, _, _ = _route_incarnon_card(route)
             if selected != route:
                 raise SimulationError("a baked Incarnon baseline has invalid choices")
+            validated.append((route, card))
+        for route, card in validated:
             build = _optimize_archetype(
                 weapon, None, scenario=scenario, metric=ranking_metric,
                 passives=with_exilus(card), capacity_limit=capacity_limit)
@@ -6054,7 +6092,8 @@ def analyze_riven_request(
         full_card_search["event_phase_seconds"] = state["deadline"] - state["start"]
 
     def _search_actual(route_passive, **options):
-        return _apply_riven_floor_profiled(_optimize_archetype(
+        nonlocal actual
+        found = _optimize_archetype(
             weapon,
             actual_card,
             scenario=scenario,
@@ -6062,10 +6101,131 @@ def analyze_riven_request(
             passives=route_passive,
             capacity_limit=capacity_limit,
             **options,
-        ), actual_card, route_passives=route_passive)
+        )
+        if actual is None:
+            actual = found
+            SESSION.get()["partial"] = partial_result
+        return _apply_riven_floor_profiled(found, actual_card, route_passives=route_passive)
 
-    actual = None if statics_only else _search_actual(
-        passives, **({"search_profile": "fast", **full_card_search} if prioritize_winner else {}))
+    def _evaluation_target():
+        evaluation_target = None
+        if benchmark_context is not None:
+            target_record = benchmark_context.get("target")
+            evaluation_target = {
+                "enemyPath": target_record.get("path") if isinstance(target_record, Mapping) else None,
+                "enemyName": (
+                    (target_record.get("nameEn") or target_record.get("name"))
+                    if isinstance(target_record, Mapping)
+                    else None
+                ),
+                "level": benchmark_context.get("level"),
+                "steelPath": bool(benchmark_context.get("steel_path")),
+                "enemyEnhancements": benchmark_context.get("enemy_enhancements"),
+                "armourStrip": benchmark_context.get("armour_strip", 0.0),
+                "elementalArmourStrip": benchmark_context.get("elemental_armour_strip", 0.0),
+                "hitLocation": benchmark_context.get("hit_location", "body"),
+                "headshotChance": benchmark_context.get("headshotChance", 0.0),
+                "windowSeconds": benchmark_context.get("windowSeconds"),
+            }
+        return evaluation_target
+
+    def _context_identity():
+        evaluation_target = _evaluation_target()
+        context_payload = {
+            "version": TARGET_CALIBRATION_VERSION,
+            "buildLabel": exports.get("buildLabel"),
+            "weapon": weapon.get("path"),
+            "fireMode": fire_mode,
+            "weaponType": weapon_type,
+            "innateElements": weapon.get("innateElements") or (),
+            "requestedTarget": requested_target_payload,
+            "evaluationTarget": evaluation_target,
+            "objectiveMetric": objective_metric,
+            "scoreMetric": score_metric,
+            "profile": profile_raw,
+            "capacityLimit": capacity_limit,
+            "disposition": disposition,
+            "scenario": {
+                **_scenario_context(scenario),
+                "throwable": throwable,
+                "incarnonChoices": resolved_choices,
+                "arcanes": request.get("arcanes"),
+            },
+            "stance": (
+                {
+                    "path": stance_info.get("path"),
+                    "dpsMultiplier": stance_multiplier,
+                    "statusRateMultiplier": status_rate_multiplier,
+                    "capacityGain": stance_capacity,
+                }
+                if stance_info
+                else None
+            ),
+            "targetCalibration": {
+                'version':TARGET_CALIBRATION_VERSION,
+                'status':target_calibration.get('status'),
+                'requestedLevel':target_calibration.get('requestedLevel'),
+                'evaluationLevel':target_calibration.get('evaluationLevel'),
+            },
+        }
+        context_hash = _evaluation_context_hash(context_payload)
+        return evaluation_target, context_hash
+
+    score_metric = ranking_metric
+
+    stance_receipt = ({"path": stance_info.get("path"), "nameZh": stance_info.get("nameZh") or stance_info.get("nameEn"),
+                      "dpsMultiplier": stance_multiplier, "capacityGain": stance_capacity,
+                      "builtIn": bool(stance_info.get("builtIn"))} if stance_info else None)
+
+    def build_receipt(evaluation, riven, active_passives, choices):
+        payload = _build_payload(weapon, evaluation, riven, active_passives)
+        if physical_card is not None and riven is not None:
+            payload["riven"].update(rank=riven.rank, drain=riven.drain)
+        payload["forma"] = _forma_summary(
+            weapon, evaluation.cards, riven, stance_info, riven_index=evaluation.riven_index,
+            exilus=exilus, include_placement=exilus is not None or (physical_card is not None and riven is not None),
+            fixed_exilus=True,
+        )
+        if exilus is not None:
+            payload.update(exilus=dict(exilus), capacity=payload["forma"]["drain"],
+                           capacityLimit=payload["forma"]["limit"])
+        if choices:
+            payload["incarnonChoices"] = dict(choices)
+        payload.update(optimizationMetric=ranking_metric, scoringMetric=score_metric, scoringScore=evaluation.score)
+        if stance_multiplier != 1.0:
+            for key in ("attackDps", "burstDps", "sustainedDps"):
+                value = payload.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    payload[key] = value * stance_multiplier
+        return payload
+
+    # Once a baseline and a legal submitted-card build exist, keep a receipt
+    # that can be rendered without another score or replay after cancellation.
+    actual_passives, actual_choices = passives, dict(resolved_choices)
+    baseline_passives, baseline_choices = passives, dict(resolved_choices)
+    actual = None
+
+    def partial_result():
+        target, context_hash = _context_identity()
+        return {
+            "buildLabel": exports["buildLabel"], "schemaVersion": exports["schemaVersion"],
+            "weapon": record_identity(weapon), "fireMode": fire_mode, "metric": metric,
+            "evaluationScenario": _scenario_context(scenario), "evaluationTarget": target,
+            "scoreMetric": ranking_metric, "scoringValues": {"baseline": baseline.score, "actual": actual.score},
+            "actualGain": _percent_gain(actual.score, baseline.score),
+            "baseline": build_receipt(baseline, None, baseline_passives, baseline_choices),
+            "actual": build_receipt(actual, actual_card, actual_passives, actual_choices),
+            "incarnonChoices": actual_choices, "baselineIncarnonChoices": baseline_choices,
+            "requestedTarget": requested_target_payload, "contextHash": context_hash,
+            "targetCalibration": target_calibration, "profile": profile_raw,
+            "stance": stance_receipt, "exilus": exilus, "arcaneStates": arcane_states,
+            "unsupported": sorted(set(unsupported)),
+            "searchStatus": {"profile": profile_raw, "metric": ranking_metric},
+            "details": [], "recommendedPositive": [], "recommendedNegative": [], "skipped": [],
+        }
+
+    if not statics_only:
+        actual = _search_actual(passives, **({"search_profile": "fast", **full_card_search} if prioritize_winner else {}))
 
     if ultra and actual is not None and search_context is not None:
         # Cached builds are witnesses, never cached scores for this Riven. Keep
@@ -6569,73 +6729,11 @@ def analyze_riven_request(
     # Recommendations and negatives above used the searched baseline (card
     # independent, cached); gain and the displayed baseline use the stronger.
     searched_baseline, baseline = baseline, gain_baseline
-    score_metric = ranking_metric
     quality_scores = {"baseline":baseline.score, "actual":actual.score if actual is not None else None}
     quality_detail_cache: dict[str, float] = {}
     quality_cache_hit = False
     if score_metric != objective_metric:
         skipped_early.append("评分与配装从一开始使用同靶窗口 DPS；KPM 为同一配装的独立战斗指标，无重复复评搜索")
-
-    def _context_identity() -> tuple[dict[str, Any] | None, str]:
-        """The evaluation target and the context hash the statics record."""
-        evaluation_target = None
-        if benchmark_context is not None:
-            target_record = benchmark_context.get("target")
-            evaluation_target = {
-                "enemyPath": target_record.get("path") if isinstance(target_record, Mapping) else None,
-                "enemyName": (
-                    (target_record.get("nameEn") or target_record.get("name"))
-                    if isinstance(target_record, Mapping)
-                    else None
-                ),
-                "level": benchmark_context.get("level"),
-                "steelPath": bool(benchmark_context.get("steel_path")),
-                "enemyEnhancements": benchmark_context.get("enemy_enhancements"),
-                "armourStrip": benchmark_context.get("armour_strip", 0.0),
-                "elementalArmourStrip": benchmark_context.get("elemental_armour_strip", 0.0),
-                "hitLocation": benchmark_context.get("hit_location", "body"),
-                "headshotChance": benchmark_context.get("headshotChance", 0.0),
-                "windowSeconds": benchmark_context.get("windowSeconds"),
-            }
-        context_payload = {
-            "version": TARGET_CALIBRATION_VERSION,
-            "buildLabel": exports.get("buildLabel"),
-            "weapon": weapon.get("path"),
-            "fireMode": fire_mode,
-            "weaponType": weapon_type,
-            "innateElements": weapon.get("innateElements") or (),
-            "requestedTarget": requested_target_payload,
-            "evaluationTarget": evaluation_target,
-            "objectiveMetric": objective_metric,
-            "scoreMetric": score_metric,
-            "profile": profile_raw,
-            "capacityLimit": capacity_limit,
-            "disposition": disposition,
-            "scenario": {
-                **_scenario_context(scenario),
-                "throwable": throwable,
-                "incarnonChoices": resolved_choices,
-                "arcanes": request.get("arcanes"),
-            },
-            "stance": (
-                {
-                    "path": stance_info.get("path"),
-                    "dpsMultiplier": stance_multiplier,
-                    "statusRateMultiplier": status_rate_multiplier,
-                    "capacityGain": stance_capacity,
-                }
-                if stance_info
-                else None
-            ),
-            "targetCalibration": {
-                'version':TARGET_CALIBRATION_VERSION,
-                'status':target_calibration.get('status'),
-                'requestedLevel':target_calibration.get('requestedLevel'),
-                'evaluationLevel':target_calibration.get('evaluationLevel'),
-            },
-        }
-        context_hash = _evaluation_context_hash(context_payload)
-        return evaluation_target, context_hash
 
     # 回写静态缓存（仅本次新算的部分；高数值/当前紫卡反超修正不影响缓存）。
     if cacheable and not ultra and statics is not None and (
@@ -6661,7 +6759,8 @@ def analyze_riven_request(
             write_bundle["negative"] = [line.code for line in recommended_negative]
             write_bundle["fatal"] = list(fatal_codes)
             write_bundle["fatalAbove"] = dict(fatal_above)
-        statics_cache["__dirty__"] = True
+        if statics_only:
+            statics_cache["__dirty__"] = True
     if statics_only:
         evaluation_target, context_hash = _context_identity()
         if cacheable and statics is not None:
@@ -6926,7 +7025,6 @@ def analyze_riven_request(
         statics["targetCalibration"] = target_calibration
         statics["scoreMetric"] = score_metric
         statics["qualityCalibrated"] = bool(search_quality["qualityCalibrated"])
-        statics_cache["__dirty__"] = True
 
     skipped = [
         # 评分靶自适应等中途模块的口径说明前置（skip 语义：非缺陷的口径注记）。
@@ -7054,41 +7152,11 @@ def analyze_riven_request(
             "arcane timeline is an expected DPS envelope, not an enemy hit/status event replay"
         )
     _progress("payload")
-    baseline_payload = _build_payload(weapon, baseline, None, baseline_passives)
-    actual_payload = _build_payload(weapon, actual, actual_card, actual_passives)
-    if physical_card is not None:
-        actual_payload["riven"].update(rank=actual_card.rank, drain=actual_card.drain)
-    # 无限极化口径的极化次数（只展示结果，不可调节）；近战带架势时按架势
-    # 倍率放大普通攻击展示数值（与配装页 HUD 口径一致，重击不受架势影响）。
-    for payload, evaluation, riven_card in (
-        (baseline_payload, baseline, None),
-        (actual_payload, actual, actual_card),
-    ):
-        payload["forma"] = _forma_summary(
-            weapon, evaluation.cards, riven_card, stance_info,
-            riven_index=evaluation.riven_index,
-            exilus=exilus,
-            include_placement=exilus is not None or (physical_card is not None and riven_card is not None),
-            fixed_exilus=True,
-        )
-        if exilus is not None:
-            payload.update(exilus=dict(exilus), capacity=payload["forma"]["drain"],
-                           capacityLimit=payload["forma"]["limit"])
-        # 解算目标的原始分数（KPM 口径下即标准靶每分钟击杀数）：前端头条
-        # 直接读取，不再从提升百分比反推。
-        payload["objectiveScore"] = _score(evaluation.stats, objective_metric,
-                                            target_context=benchmark_context)
-        payload['objectiveMetric'] = objective_metric
-        payload['optimizationMetric'] = ranking_metric
-        payload['scoringMetric'] = score_metric
-        payload['scoringScore'] = quality_scores['baseline' if evaluation is baseline else 'actual']
-        if resolved_choices:
-            payload['incarnonChoices'] = dict(baseline_choices if evaluation is baseline else actual_choices)
-        if stance_multiplier != 1.0:
-            for key in ("attackDps", "burstDps", "sustainedDps"):
-                value = payload.get(key)
-                if isinstance(value, (int, float)) and not isinstance(value, bool):
-                    payload[key] = value * stance_multiplier
+    baseline_payload = build_receipt(baseline, None, baseline_passives, baseline_choices)
+    actual_payload = build_receipt(actual, actual_card, actual_passives, actual_choices)
+    for payload, evaluation in ((baseline_payload, baseline), (actual_payload, actual)):
+        payload["objectiveScore"] = _score(evaluation.stats, objective_metric, target_context=benchmark_context)
+        payload["objectiveMetric"] = objective_metric
     alternate_modes = _alternate_mode_payloads(
         weapon_record, actual, actual_card, actual_passives, selected_fire_mode=fire_mode
     )
@@ -7173,17 +7241,7 @@ def analyze_riven_request(
         "incarnonRouteScreen": route_screen,
         "incarnonPolicy": incarnon_policy,
         "arcaneStates": arcane_states,
-        "stance": (
-            {
-                "path": stance_info.get("path"),
-                "nameZh": stance_info.get("nameZh") or stance_info.get("nameEn"),
-                "dpsMultiplier": stance_multiplier,
-                "capacityGain": stance_capacity,
-                "builtIn": bool(stance_info.get("builtIn")),
-            }
-            if stance_info
-            else None
-        ),
+        "stance": stance_receipt,
         "unsupported": sorted(set(unsupported)),
         "skipped": list(dict.fromkeys(skipped)),
         "profile": profile_raw,

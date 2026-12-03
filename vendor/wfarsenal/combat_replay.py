@@ -3,8 +3,11 @@ from __future__ import annotations
 import heapq
 import math
 from collections import deque
-from dataclasses import replace
 from copy import copy
+from dataclasses import dataclass, replace
+
+from .damage import MAX_ENERGY_SPEND_PER_SECOND, _require_nonnegative_finite
+from .search_session import check_cancelled
 
 KILL_BRANCHES = 16
 SHIELD_GATE_LEAK = 0.05
@@ -14,6 +17,76 @@ _GOLDEN = (5 ** .5 - 1) / 2
 # manual window peaks near 5,000. A loop that keeps rescheduling at the same
 # instant stops here as an error instead of running without end.
 REPLAY_EVENT_LIMIT = 10_000_000
+
+
+MAX_SCHEDULED_PERIODIC_EVENTS = 16_384
+
+
+@dataclass(frozen=True)
+class _PeriodicSource:
+    kind: str
+    payload: object
+    origin: float
+    first_index: int
+    interval: float
+    count: int
+
+    def time_at(self, index, window):
+        t = self.origin + (self.first_index + index) * self.interval
+        return min(t, window) if self.kind == "sample" else t
+
+
+def _periodic_sources(combat, triggers, window, step, collect_timeline):
+    from .simulator import ReplayLimitError
+
+    window = _require_nonnegative_finite("windowSeconds", window)
+    step = max(0.01, _require_nonnegative_finite("timeStep", step))
+    rate = _require_nonnegative_finite("energySpendPerSecond", combat.get("energySpendPerSecond", 0.0))
+    if rate > MAX_ENERGY_SPEND_PER_SECOND:
+        raise ReplayLimitError("energySpendPerSecond must not exceed 1000")
+    plans = []
+    remaining = MAX_SCHEDULED_PERIODIC_EVENTS
+
+    def add(kind, payload, origin, first_index, interval, quotient, *, initial=0):
+        nonlocal remaining
+        # Compare before converting an untrusted float to a loop bound.
+        if not math.isfinite(quotient) or quotient >= remaining - initial + 1:
+            raise ReplayLimitError("too many scheduled periodic events")
+        n = (math.ceil(quotient) if kind == "sample" else int(quotient)) + initial
+        if n > remaining:
+            raise ReplayLimitError("too many scheduled periodic events")
+        remaining -= n
+        if kind == "actor-event":
+            n = min(n, 10000)  # existing per-actor replay horizon
+        if n:
+            plans.append(_PeriodicSource(kind, payload, origin, first_index, interval, n))
+
+    state = combat.get("projectileState") or {}
+    for key, kind in (("selfShieldBreak", "on-shield-broken"), ("selfOverguardBreak", "on-overguard-broken"),
+                      ("selfShieldHit", "on-shield-hit"), ("equipFromPrimary", "on-equip-from-primary"),
+                      ("abilityUse", "on-warframe-ability")):
+        if key + "At" in state:
+            first = _require_nonnegative_finite(key + "At", state[key + "At"])
+            interval = _require_nonnegative_finite(key + "Interval", state.get(key + "Interval", 0.0))
+            if first < window + 1e-9:
+                add("actor-event", kind, first, 0, interval,
+                    max(0.0, window - first) / interval if interval else 0, initial=1)
+    for index, source in enumerate(triggers or ()):
+        threshold = source.get("energyThreshold")
+        if threshold is None:
+            continue
+        threshold = _require_nonnegative_finite("energyThreshold", threshold)
+        if threshold <= 0:
+            raise ReplayLimitError("energyThreshold must be positive")
+        if rate:
+            interval = threshold / rate
+            if interval == 0:
+                raise ReplayLimitError("energy interval is too small")
+            if interval <= window:  # includes zero events for an overflowing interval
+                add("energy-spent", index, 0.0, 1, interval, window / interval)
+    if collect_timeline:
+        add("sample", None, 0.0, 1, step, window / step)
+    return plans
 
 
 def _native_spool_rates(spec, rate, prior_cycles):
@@ -215,6 +288,7 @@ def _trajectory(
                    enemy_enhancements=enemy_enhancements, time_step=time_step, trigger_sources=trigger_sources,
                    collect_timeline=collect_timeline, headshot_chance=headshot_chance, combat=combat,
                    weak_draw=weak_draw, life_curve=life_curve)
+    check_cancelled()
     if native_replay.supported(stats, options):
         if native_replay.SHADOW:
             result = native_replay.shadow(stats, target, options, _reference_trajectory)
@@ -317,7 +391,8 @@ def _reference_trajectory(
     from .enervate import EnervateState, big_crit_probability, any_probability, ASSUMPTIONS
     enervate = EnervateState(combat['enervate']) if combat.get('enervate') else None
     target = target or {}
-    window = max(float(window_seconds), 0.0)
+    periodic = _periodic_sources(combat, trigger_sources, window_seconds, time_step, collect_timeline)
+    window = float(window_seconds)
     step = max(0.01, float(time_step))
     head = min(1.0, max(0.0, float(headshot_chance)))
     rate = max(0.0, float(attacks_per_second))
@@ -1545,29 +1620,28 @@ def _reference_trajectory(
     if combat:
         ammo = model(0.0)[0].magazine
     push(0.0, "fire")
-    state=combat.get('projectileState') or {}
-    for key,kind in [('selfShieldBreak','on-shield-broken'),('selfOverguardBreak','on-overguard-broken'),('selfShieldHit','on-shield-hit'),('equipFromPrimary','on-equip-from-primary'),('abilityUse','on-warframe-ability')]:
-        if key+'At' in state:
-            first=state[key+'At']
-            interval=state.get(key+'Interval',0.)
-            total=int(max(0.,window-first)/interval)+1 if interval>0 else 1
-            for i in range(min(total,10000)):
-                push(first+i*interval,'actor-event',kind)
-    energy_rate = float(combat.get('energySpendPerSecond') or 0.)
-    for q in sources:
-        if q.get('energyThreshold') and energy_rate>0:
-            interval = q['energyThreshold']/energy_rate
-            for n in range(1,int(window/interval)+1):
-                push(n*interval,'energy-spent',q)
-    if collect_timeline:
-        for i in range(1, int(math.ceil(window / step)) + 1):
-            push(min(i * step, window), "sample")
+    # Reserve each source's original insertion sequence. At equal times every
+    # periodic event keeps its place relative to samples and dynamic events.
+    def push_periodic(source, index, base):
+        heapq.heappush(heap, (source.time_at(index, window), base + index, source.kind,
+                              (source, index, base), None))
+
+    for source in periodic:
+        push_periodic(source, 0, seq + 1)
+        seq += source.count
     sample_time = 0.0
     last_kills = 0
     max_per_step = 0
     events = 0
     while heap:
         t, _, kind, payload, event_gen = heapq.heappop(heap)
+        if kind in ("sample", "actor-event", "energy-spent"):
+            source, index, base = payload
+            if index + 1 < source.count:
+                push_periodic(source, index + 1, base)
+            payload = sources[source.payload] if kind == "energy-spent" else source.payload
+        if events % 64 == 0:
+            check_cancelled()
         events += 1
         if events > REPLAY_EVENT_LIMIT:
             from .simulator import SimulationError

@@ -3,7 +3,6 @@ import json
 import multiprocessing
 import os
 from http import HTTPStatus
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 os.environ["WF_ENGINE_WORKERS"] = "1"
@@ -36,11 +35,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--probe", action="store_true")
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--local-admin", action="store_true", help="issue settings credentials on the local terminal")
     args = parser.parse_args()
     info = health()
     if args.probe:
         print(json.dumps(info))
     else:
         app._disable_analysis_statics_persistence()
-        with ThreadingHTTPServer(("127.0.0.1", args.port), PinnedHandler) as server:
+        with app.create_server(port=args.port, handler=PinnedHandler, local_admin=args.local_admin) as server:
             server.serve_forever(poll_interval=0.2)

@@ -1,6 +1,8 @@
 """Request-local search accounting; never shared across combat contexts."""
 from collections import OrderedDict
+from contextlib import contextmanager
 from contextvars import ContextVar
+import threading
 from functools import wraps
 import hashlib
 import math
@@ -25,16 +27,105 @@ class SearchCancelled(BaseException):
     """
 
 
-def check_cancelled():
+class BudgetExhausted(BaseException):
+    """Unwind work even through optional-scoring Exception fallbacks."""
+
+
+PROFILE_LIMITS = {"ultra": (35, 20_000), "fast": (45, 50_000),
+                  "standard": (90, 150_000), "deep": (240, 400_000)}
+CURRENT_BUDGET = ContextVar("compute_budget", default=None)
+
+
+class ComputeBudget:
+    def __init__(self, request, *, offline=False):
+        profile = str(request.get("profile") or "standard").strip().casefold()
+        seconds, self.quota = PROFILE_LIMITS.get(profile, PROFILE_LIMITS["standard"])
+        if "_searchBudgetSeconds" in request:
+            hint = request["_searchBudgetSeconds"]
+            if type(hint) not in (float, int) or not 0 < hint < math.inf:
+                raise ValueError("_searchBudgetSeconds must be a finite positive number")
+            seconds = min(seconds, hint)
+        self.start = time.monotonic()
+        self.seconds = seconds
+        self.deadline = self.start + seconds
+        self._evaluations = 0
+        self.shared = None
+        self.pool = None
+        self.lock = threading.Lock()
+        if offline:
+            self.deadline = math.inf
+            self.seconds = None
+            self.quota = math.inf
+
+    @property
+    def evaluations(self):
+        return self.shared[0] if self.shared is not None else self._evaluations
+
+    def check(self, cost=0):
+        if time.monotonic() >= self.deadline:
+            raise BudgetExhausted("compute deadline reached")
+        # All processes share the counter and cancellation flag. A score is
+        # reserved before it starts, including work discarded by its caller.
+        with self.lock:
+            if self.shared is not None:
+                if self.shared[1]:
+                    raise SearchCancelled()
+                if cost:
+                    with self.shared.get_lock():
+                        if cost > self.quota - self.shared[0]:
+                            raise BudgetExhausted("evaluation quota reached")
+                        self.shared[0] += cost
+            elif cost:
+                if cost > self.quota - self._evaluations:
+                    raise BudgetExhausted("evaluation quota reached")
+                self._evaluations += cost
+
+    def worker_pool(self):
+        from .parallel import BudgetWorkerPool
+        with self.lock:
+            if self.pool is None:
+                self.pool = BudgetWorkerPool(self)
+            return self.pool
+
+    def close(self):
+        if self.pool is not None:
+            self.shared[1] = 1
+            self.pool.close()
+
+
+@contextmanager
+def compute_scope(request, *, offline_bake=False, offline_benchmark=False):
+    budget = CURRENT_BUDGET.get()
+    if budget is not None:
+        yield budget
+        return
+    budget = ComputeBudget(request, offline=offline_bake or
+                           (offline_benchmark and os.environ.get("WF_SEARCH_NO_DEADLINE") == "1"))
+    with activate_budget(budget):
+        yield budget
+
+
+@contextmanager
+def activate_budget(budget):
+    token = CURRENT_BUDGET.set(budget)
+    try:
+        yield budget
+    finally:
+        try:
+            budget.close()
+        finally:
+            CURRENT_BUDGET.reset(token)
+
+
+def check_cancelled(cost=0):
+    budget = CURRENT_BUDGET.get()
+    if budget is not None:
+        budget.check(cost)
     cancelled = CANCEL.get()
     if cancelled is not None and cancelled():
         raise SearchCancelled()
 
 
-# A long search (the riven analysis) that lets waiting build-page requests use
-# the engine between two evaluations: the HTTP layer sets the hook, which
-# hands the engine over and takes it back.
-YIELD = ContextVar('search_yield', default=None)
 # An offline worker can drain sampled native inputs at existing progress beats.
 BAKE_PROGRESS = ContextVar('bake_progress', default=None)
 
@@ -47,62 +138,48 @@ def session_request(fn):
             return fn(*args, **kwargs)  # Preserve the engine's input error.
         if SESSION.get() is not None:
             return fn(*args, **kwargs)
-        if request.get('_bakeStaticsOnly'):
-            # A bake has no interactive budget (its statics must not depend on
-            # the machine's load) but shares the request's search memo.
-            token = SESSION.set(dict(start=time.monotonic(), deadline=float('inf'), phaseSeconds=float('inf'),
-                                     stage='baseline', hook=BAKE_PROGRESS.get(), evaluations=0, memoHits=0, memo=OrderedDict(),
-                                     searches=OrderedDict(), limited=0, lastBeat=0.))
+        with compute_scope(request) as budget:
+            profile = str(request.get('profile') or 'standard').strip().casefold()
+            baking = bool(request.get('_bakeStaticsOnly'))
+            state = dict(start=budget.start, deadline=budget.deadline,
+                         phaseSeconds={'fast':8.,'standard':15.,'deep':45.,'ultra':5.}.get(profile,15.),
+                         stage='baseline', hook=kwargs.get('progress_hook') or BAKE_PROGRESS.get(),
+                         evaluations=0, memoHits=0, memo=OrderedDict(), searches=OrderedDict(),
+                         limited=0, lastBeat=0.)
+            token = SESSION.set(state)
             try:
-                result = fn(*args, **kwargs)
-                state = SESSION.get()
-                result['searchWork'] = {key: state[key] for key in ('evaluations', 'memoHits', 'limited')}
-                result['searchWork']['negative'] = dict(state.get('negativeWork') or {})
-                result['searchWork']['elapsedSeconds'] = time.monotonic() - state['start']
+                try:
+                    result = fn(*args, **kwargs)
+                    budget.check()
+                except BudgetExhausted:
+                    if 'partial' not in state:
+                        raise
+                    result = state['partial']()
+                    state['limited'] += 1
+                result['searchWork'] = {
+                    'evaluations': budget.evaluations, 'memoHits': state['memoHits'],
+                    'limited': state['limited'], 'negative': dict(state.get('negativeWork') or {}),
+                    'elapsedSeconds': time.monotonic() - budget.start, 'budgetSeconds': budget.seconds,
+                    'status': 'heuristic-budget-limited' if state['limited'] else 'heuristic-best-found',
+                }
+                if not baking:
+                    result['searchStatus']['work'] = result['searchWork']
+                    if state['limited']:
+                        result['searchStatus']['status'] = 'heuristic-budget-limited'
+                        result['skipped'].append('搜索达到计算预算，返回已找到的合法配装')
                 return result
             finally:
                 SESSION.reset(token)
-        profile = str(request.get('profile') or 'standard').strip().casefold()
-        remaining = request.get('_searchBudgetSeconds')
-        budget = float('inf')
-        if remaining is not None:
-            if (isinstance(remaining, bool) or not isinstance(remaining, (int, float))
-                    or not math.isfinite(remaining) or remaining <= 0.):
-                raise ValueError('_searchBudgetSeconds must be a finite positive number')
-            budget = min({'fast':45., 'standard':90., 'deep':240., 'ultra':35.}.get(profile,90.), remaining)
-        start = time.monotonic()
-        state = dict(start=start, deadline=start + budget,
-                     phaseSeconds={'fast':8.,'standard':15.,'deep':45.,'ultra':5.}.get(profile,15.),
-                     stage='baseline', hook=kwargs.get('progress_hook'), evaluations=0,
-                     memoHits=0, memo=OrderedDict(), searches=OrderedDict(), limited=0,
-                     lastBeat=0.)
-        token = SESSION.set(state)
-        try:
-            result = fn(*args, **kwargs)
-            result['searchWork'] = {key: state[key] for key in ('evaluations','memoHits','limited')}
-            result['searchWork']['negative'] = dict(state.get('negativeWork') or {})
-            result['searchWork'].update(elapsedSeconds=time.monotonic()-state['start'],
-                budgetSeconds=budget if math.isfinite(budget) else None,
-                status='heuristic-budget-limited' if state['limited'] else 'heuristic-best-found')
-            result['searchStatus']['work'] = result['searchWork']
-            if state['limited']:
-                result['searchStatus']['status'] = 'heuristic-budget-limited'
-                result['skipped'].append('搜索达到交互预算，返回已找到的合法配装；未证明全局最优')
-            return result
-        finally:
-            SESSION.reset(token)
+
     return run
 
 
 def heartbeat(count=0):
-    check_cancelled()
-    hand_over = YIELD.get()
-    if hand_over is not None:
-        hand_over()
+    check_cancelled(count)
     state = SESSION.get()
     if state is None:
         return
-    state['evaluations'] += count
+    state['evaluations'] = CURRENT_BUDGET.get().evaluations
     now = time.monotonic()
     if state['hook'] and now - state['lastBeat'] > 1.:
         state['lastBeat'] = now
@@ -145,15 +222,8 @@ def memoized_search(fn):
     return run
 
 
-# Benchmarks and exact-output comparisons turn the interactive budget off: with
-# it, how far a search gets depends on the machine's speed and load.
-UNBOUNDED = os.environ.get('WF_SEARCH_NO_DEADLINE') == '1'
-
-
 def phase_deadline(phase_seconds=None):
     state = SESSION.get()
-    if UNBOUNDED:
-        return float('inf')
     if state is None or not math.isfinite(state['deadline']):
         return float('inf')
     allowance = state['phaseSeconds'] if phase_seconds is None else phase_seconds
@@ -161,7 +231,7 @@ def phase_deadline(phase_seconds=None):
 
 
 def expired(deadline):
-    if UNBOUNDED or time.monotonic() < deadline:
+    if time.monotonic() < deadline:
         return False
     state = SESSION.get()
     if state is not None:
