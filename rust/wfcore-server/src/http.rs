@@ -621,14 +621,32 @@ mod tests {
         let mut stream = std::net::TcpStream::connect(addr).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(12))).unwrap();
         stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-        stream.write_all(bytes).unwrap();
+        if let Err(err) = stream.write_all(bytes) {
+            assert!(
+                matches!(err.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted),
+                "unexpected tcp write error: {err:?}"
+            );
+        }
         stream
     }
 
     fn response(mut stream: std::net::TcpStream) -> String {
-        let mut bytes = String::new();
-        stream.read_to_string(&mut bytes).unwrap();
-        bytes
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+                Err(err)
+                    if matches!(err.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted)
+                        && !bytes.is_empty() =>
+                {
+                    break;
+                }
+                Err(err) => panic!("unexpected tcp read error: {err:?}"),
+            }
+        }
+        String::from_utf8(bytes).unwrap()
     }
 
     #[test]
