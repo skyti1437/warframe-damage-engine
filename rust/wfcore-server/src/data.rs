@@ -8,6 +8,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub(crate) const MQ_AUGMENT: &str = "/Lotus/Upgrades/Mods/Rifle/Event/Arbitration/InfCrpShockSwarmRifleArbitrationMod";
+pub(crate) const MQ_AUGMENT_EFFECT: &str = "RUNTIME_MQ_AUGMENT";
+
 pub const BUILD_LABEL: &str = "2026.08.13.13.24";
 pub const SCHEMA_VERSION: u64 = 3;
 // Phase 0 parity was audited with these exact data and embedded rule bytes.
@@ -182,8 +185,31 @@ impl EngineData {
 
         self.mechanics.retain(|name, _| matches!(name.as_str(), "battery-profiles" | "burst-profiles"
             | "charge-profiles" | "combat-reference" | "damage-event-producers" | "deferred-spread-profiles"
-            | "infinite-conditions" | "melee-mechanics" | "reload-after-shot" | "shell-reload-profiles"
+            | "kill-charge-profiles" | "infinite-conditions" | "melee-mechanics" | "reload-after-shot" | "shell-reload-profiles"
             | "weapon-passives"));
+        if let Some(profiles) = self.mechanics.get_mut("kill-charge-profiles") {
+            retain_fields(profiles, &["weapons"]);
+            if let Some(weapons) = profiles["weapons"].as_object_mut() {
+                weapons.retain(|_, entry| matches!(entry["name"].as_str(),
+                    Some("Battacor" | "Trumna" | "Trumna Prime")));
+                for entry in weapons.values_mut() {
+                    retain_fields(entry, &["primaryMode", "altMode", "killsPerUse", "shotsPerGauge",
+                        "switchInSeconds", "switchOutSeconds", "sourceModeKillChargeTrue", "chargeBeforeFire",
+                        "configurationKey", "damageScale"]);
+                }
+            }
+        }
+        // The export represents Bursting Mass as a localization-script effect.
+        // Apply the replay adapter to the runtime copy of this exported card.
+        if let Some(card) = self.mods.get_mut(MQ_AUGMENT) {
+            let term = &card["effects"][0];
+            let script = &term["localizationScript"];
+            if term["upgradeType"] == "NONE" && term["valuePerRank"] == 0 &&
+                script["Script"] == "/Lotus/Scripts/WeaponAttachments/InfCrpShockSwarm.lua" &&
+                script["Function"] == "GetLocValues" && script["_radialDmgPct"].as_array().is_some_and(|r| r.len() == 6) {
+                card["effects"][0]["upgradeType"] = MQ_AUGMENT_EFFECT.into();
+            }
+        }
         for card in self.mods.values_mut() {
             remove_fields(card, &["icon", "modSetIcon", "officialLocalization", "baseDrainEnum"]);
         }

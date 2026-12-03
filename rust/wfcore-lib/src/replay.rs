@@ -15,6 +15,8 @@ use std::collections::{BinaryHeap, VecDeque};
 use crate::periodic::Schedule;
 
 const REPLAY_EVENT_LIMIT: u64 = 10_000_000;
+/// Bound generated orb actions and guided-contact cohorts before expanding them.
+pub const MAX_PROJECTILE_EVENTS: usize = crate::periodic::MAX_SCHEDULED_PERIODIC_EVENTS;
 
 fn unsupported(reason: &str) -> ReplayError {
     ReplayError::Unsupported(reason.to_owned())
@@ -144,6 +146,11 @@ pub trait ReplayProvider {
     fn zymos_children(&self, _object: ObjectId, _snapshot: ObjectId, _stacks: SourceStacks, _weight: f64,
                       _weights: Vec<(i64, f64)>) -> ReplayResult<Vec<(ObjectId, ObjectId, f64)>> {
         Err(missing_provider("zymos_children"))
+    }
+    /// Allow native providers to bound cohort expansion before allocating child packets.
+    fn zymos_children_bounded(&self, object: ObjectId, snapshot: ObjectId, stacks: SourceStacks, weight: f64,
+        weights: Vec<(i64, f64)>, _remaining: usize) -> ReplayResult<Vec<(ObjectId, ObjectId, f64)>> {
+        self.zymos_children(object, snapshot, stacks, weight, weights)
     }
     /// 调用方可直接从效果重算实时异况属性，省去整数档缓存。
     fn supports_co_variants(&self) -> bool { true }
@@ -857,6 +864,7 @@ struct Replay<'a> {
     presence: FxIndexMap<D, StatusPresence>,
     batch_status_absence: Option<FxIndexMap<D, f64>>,
     projectile_impacts: u64,
+    projectile_events_left: usize,
     proc_piles: FxIndexMap<D, ProcPile>,
     detached_gas: FxIndexMap<i64, ProcPile>,
     native_radial_groups: bool,
@@ -2728,9 +2736,19 @@ impl Replay<'_> {
         Ok(profile)
     }
 
+    fn reserve_projectile_events(&mut self, count: usize) -> ReplayResult<()> {
+        self.projectile_events_left = self.projectile_events_left.checked_sub(count)
+            .ok_or_else(|| invalid_value("projectile event limit exceeded"))?;
+        Ok(())
+    }
+
     /// 按弹组状态机生成的顺序处理命中和事件，对应 `combat_replay.deliver_projectile`。
     fn apply_stack_actions(&mut self, actions: Vec<stackable::Action>, t: f64) -> ReplayResult<()> {
-        for action in actions {
+        if self.projectiles.as_ref().is_some_and(Projectiles::is_orb) {
+            self.reserve_projectile_events(actions.len())?;
+        }
+        for (index, action) in actions.into_iter().enumerate() {
+            if index > 0 && index % 128 == 0 { self.provider.check_signals()?; }
             match action {
                 stackable::Action::Hit { part, scale, weight } => {
                     let scale = 1.0 + (scale - 1.0) * self.stats[part].stack_native_fraction;
@@ -2750,7 +2768,9 @@ impl Replay<'_> {
                     let part = self.derive(part, 15, weight, |v| {
                         v.multishot = weight;
                         v.core.multishot = weight;
+                        let fixed = v.fixed_radial;
                         v.drop_private();
+                        v.fixed_radial = fixed;
                     });
                     let area_direct = self.stats[part].core.area_direct;
                     let aim = if area_direct { self.head } else { 0.0 };
@@ -4310,9 +4330,11 @@ impl Replay<'_> {
                     self.push(t + frame, Kind::ZymosSpawn(active, snapshot, parent_weight), Some(self.gen));
                 }
                 Kind::ZymosSpawn(active, snapshot, parent_weight) => {
-                    let children = self.provider.zymos_children(
-                        self.stats[active].obj, snapshot, self.source_stacks(), parent_weight, self.enervate_weights_for_callback(),
+                    let children = self.provider.zymos_children_bounded(
+                        self.stats[active].obj, snapshot, self.source_stacks(), parent_weight,
+                        self.enervate_weights_for_callback(), self.projectile_events_left,
                     )?;
+                    self.reserve_projectile_events(children.len())?;
                     for (contact, blast, arrival) in children {
                         let contact = self.view(contact)?;
                         let blast = self.view(blast)?;
@@ -5183,6 +5205,12 @@ impl Replay<'_> {
                         }
                         let mut out = Vec::new();
                         let multishot = self.stats[active].multishot;
+                        if profile.kind != stackable::STUG {
+                            if !multishot.is_finite() || (self.projectile_state.isolated &&
+                                multishot.ceil() > self.projectile_events_left as f64) {
+                                return Err(invalid_value("orb deployment limit exceeded"));
+                            }
+                        }
                         projectile_wait = self.projectiles.as_mut().unwrap().deploy(&mut out, t, &profile, parts, multishot, generation);
                         self.apply_stack_actions(out, t)?;
                     } else if let (Some((_, max_projectiles, _)), false) = (self.mines, self.impact_embed) {
@@ -5366,7 +5394,9 @@ impl Replay<'_> {
                     }
                     if let Some((embed_delay, _)) = self.stats[active].zymos {
                         let parent_weight = self.head * self.stats[active].multishot;
-                        if parent_weight > 0.0 {
+                        if parent_weight > 0.0 && t + embed_delay < self.window + 1e-9 {
+                            // Reserve both the carrier and its next-frame spawn before enqueueing either.
+                            self.reserve_projectile_events(2)?;
                             self.push(t + embed_delay, Kind::ZymosCarrier(active, parent_weight), Some(generation));
                         }
                     }
@@ -5873,6 +5903,7 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         presence: FxIndexMap::default(),
         batch_status_absence: None,
         projectile_impacts: 0,
+        projectile_events_left: MAX_PROJECTILE_EVENTS,
         proc_piles: FxIndexMap::default(),
         detached_gas: FxIndexMap::default(),
         native_radial_groups: provider.native_radial_groups(),

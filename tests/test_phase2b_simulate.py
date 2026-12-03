@@ -269,38 +269,55 @@ class Phase2bSimulateTests(unittest.TestCase):
                                 "healthType": "RK_FLESH", "armourType": "RK_FERRITE_ARMOR", "shieldType": "RK_SHIELD"},
             "enemyEnhancements": {"noOverguard": True, "shieldOverride": 0},
         }
+        # mode, multishot bonus, speed bonus, window, shots, explosion time, damage, remainder
         expected = {
-            "born-full": (400, -80, 1.8, 1, 1.5, "timer", 3037.5),
-            "merge": (200, 60, 0.5, 2, 0.25, "merge", 2250.0),
-            "merge-past-original-fuse": (200, -50, 1.59, 2, 0.8, "merge", 2250.0),
-            "unverified-remainder": (440, -80, 1.8, 1, 1.5, "timer", 3037.5),
+            "born-full": (2, 400, -80, 1.8, 1, 1.5, 3037.5, 0),
+            "fractional-overflow": (2, 440, -80, 1.8, 1, 1.5, 3037.5, .4),
+            "whole-overflow": (2, 500, -80, 1.8, 1, 1.5, 3037.5, 1),
+            "base-full": (0, 900, -90, 1.8, 1, 1.5, 2032.5, 0),
+            "base-overflow": (0, 1100, -90, 1.8, 1, 1.5, 2032.5, 2),
+            "base-full-collision": (0, 900, 0, 1.8, 2, 1.5, 2032.5, 0),
+            "three-plus-three": (2, 200, 60, .5, 2, .25, 2250, 0),
+            "four-plus-one": (2, 0, 60, 1.05, 5, 1.0, 2662.5, 0),
+            "merge-past-original-fuse": (2, 200, -50, 1.59, 2, .8, 2250, 0),
         }
         cases = []
-        for identifier, (multi, speed, window, *_) in expected.items():
+        for identifier, (mode, multi, speed, window, *_) in expected.items():
             stats = [{"code": "S", "value": multi}, {"code": "R", "value": abs(speed), "negative": speed < 0},
                      {"code": "0", "value": 100, "negative": True}, {"code": "2", "value": 100, "negative": True}]
-            cases.append({"id": identifier, "body": {**body, "windowSeconds": window, "riven": {
+            if identifier == "base-full-collision":
+                stats.append({"code": "L", "value": 90, "negative": True})
+            cases.append({"id": identifier, "body": {**body, "fireMode": mode, "windowSeconds": window, "riven": {
                 "rank": 8, "slot": 0, "polarity": "AP_ATTACK", "disposition": 1, "stats": stats,
             }}})
         for result in self.simulate(cases):
             with self.subTest(case=result["id"]):
                 self.assertEqual(result["status"], 200, result["response"])
-                _, _, _, shots, when, trigger, damage = expected[result["id"]]
+                mode, _, _, _, shots, when, damage, remainder = expected[result["id"]]
+                cap = 5 if mode == 2 else 10
                 timeline = result["response"]["benchmarkTimeline"]
                 self.assertEqual(timeline["shots"], shots)
+                if result["id"] == "base-full-collision":
+                    self.assertEqual([(p["time"], p["shots"]) for p in timeline["points"][:2]], [(.25, 1), (.5, 2)])
+                    self.assertGreater(timeline["windowSeconds"], 1.75)
                 lifecycle = timeline["projectileLifecycle"]
-                self.assertEqual((lifecycle["explosions"], lifecycle["childProjectiles"]), (1, 5))
+                self.assertEqual((lifecycle["explosions"], lifecycle["childProjectiles"]), (1, 5 if mode == 2 else 0))
                 events = timeline["projectileEvents"]
                 explosions = [event for event in events if event["kind"] == "explosion"]
+                merges = [e for e in events if e["kind"] == "merge"]
+                trigger = "timer" if when == 1.5 else "merge"
                 self.assertEqual(explosions, [{"kind": "explosion", "time": when, "group": 1,
-                                              "stacks": 5, "targetGeneration": 0, "trigger": trigger}])
+                                              "stacks": cap, "targetGeneration": 0, "trigger": trigger}])
                 self.assertEqual([e["time"] for e in events if e["kind"] == "embed"],
-                                 [0.0, 1.0] if trigger == "timer" else [0.0])
-                self.assertEqual(timeline["directWindow"], damage)
+                                 [0, 1] if when >= 1 else [0])
+                if trigger == "timer":
+                    self.assertEqual(merges, [])
+                else:
+                    self.assertEqual(merges[-1]["addedStacks"], 1 if result["id"] == "four-plus-one" else 2)
+                self.assertAlmostEqual(timeline["directWindow"], damage)
                 self.assertEqual(timeline["dotWindow"], 0.0)
-                if result["id"] == "unverified-remainder":
-                    self.assertAlmostEqual(lifecycle["unmodeledRemainder"], 0.4)
-                    self.assertIn("stug-over-cap-projectile-remainder-unverified", timeline["limitations"])
+                self.assertAlmostEqual(lifecycle.get("unmodeledRemainder", 0), remainder)
+                self.assertEqual("stug-over-cap-projectile-remainder-unverified" in timeline["limitations"], remainder > 0)
 
     def test_beam_center_and_status_snapshot(self):
         phage = "/Lotus/Weapons/Infested/LongGuns/Tentacluster/InfestedShotgun"

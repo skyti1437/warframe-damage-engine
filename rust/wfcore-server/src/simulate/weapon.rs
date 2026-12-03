@@ -72,6 +72,12 @@ impl Effect {
         definition.row = OnceCell::new();
     }
 
+    pub fn clear_runtime_chance(&mut self) {
+        let definition = Rc::make_mut(&mut self.definition);
+        definition.runtime_chance = None;
+        definition.row = OnceCell::new();
+    }
+
     fn row(&self) -> &Arc<Row> {
         self.row.get_or_init(|| Arc::new(EffectInput {
             upgrade: self.upgrade.clone(), operation: self.operation.clone(), value: 0.0,
@@ -105,7 +111,7 @@ impl Effect {
             "runtime_multiplier": self.runtime_multiplier})
     }
 
-    fn classify(&self, index: usize, req: &Request<'_>, heavy: bool) -> ClassifiedEffect {
+    pub(super) fn classify(&self, index: usize, req: &Request<'_>, heavy: bool) -> ClassifiedEffect {
         let weapon = req.weapon;
         let fits = self.valid_type.as_ref().is_none_or(|name| {
             let name = name.trim_end_matches('/');
@@ -467,7 +473,7 @@ impl Evolution {
 }
 
 pub(super) fn is_weapon_effect(upgrade: &str) -> bool {
-    mods::supports_effect(upgrade) || upgrade == super::mod_runtime::CONSECUTIVE_DAMAGE
+    mods::supports_effect(upgrade) || matches!(upgrade, super::mod_runtime::CONSECUTIVE_DAMAGE | crate::data::MQ_AUGMENT_EFFECT)
 }
 
 #[derive(Default)]
@@ -481,7 +487,7 @@ struct ModeCache {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum ReplayPart { Heavy(usize), Radial(usize), Slam, SlamWave, GlaiveDirect, GlaiveBounce, GlaiveRecall, Field, Terminal, StugEmbed, StugExplosion, StugChild,
-    DiscImpact, DiscBlast, DiscAura }
+    OrbMerge, OrbExplosion, Singularity, DiscImpact, DiscBlast, DiscAura }
 
 #[derive(Clone)]
 pub(super) struct Weapon<'a> {
@@ -852,7 +858,7 @@ impl<'a> Weapon<'a> {
         heavy: bool, skipped: &[String]) -> ModdedFields {
         let innate = self.innate_effects(index);
         let installed = || effects.iter().chain(innate);
-        let mut entries: Vec<_> = installed().filter(|effect| effect.upgrade != super::mod_runtime::CONSECUTIVE_DAMAGE)
+        let mut entries: Vec<_> = installed().filter(|effect| !matches!(effect.upgrade.as_str(), super::mod_runtime::CONSECUTIVE_DAMAGE | crate::data::MQ_AUGMENT_EFFECT))
             .enumerate().map(|(index, effect)| {
                 let value = if effect.double_on_heavy_melee && heavy && self.req.melee { 2.0 * effect.value } else { effect.value };
                 (effect.classify(index, self.req, heavy), value)

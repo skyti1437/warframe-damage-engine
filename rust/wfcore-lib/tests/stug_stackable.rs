@@ -105,3 +105,32 @@ fn child_hits_use_the_child_part_when_the_collision_is_specified() {
     assert_eq!(clock.clock.child_projectiles, 5);
     assert_eq!(&clock.hits[3..], [(1.75, 3, 1.0, 5.0), (2.0, 3, 1.0, 5.0), (5.5, 3, 2.5, 5.0)]);
 }
+
+#[test]
+fn single_shot_overflow_is_reported_without_a_second_group() {
+    for (cap, layers, remainder) in [(5.0, 5.0, 0.0), (5.0, 5.4, 0.4), (5.0, 6.0, 1.0),
+                                     (10.0, 10.0, 0.0), (10.0, 12.0, 2.0)] {
+        let mut clock = Clock::new(State::default());
+        clock.deploy(0.0, &profile(cap, cap == 5.0), layers);
+        clock.advance(2.0);
+        assert_eq!(clock.explosions(), [(1.5, cap, "timer")]);
+        assert_eq!(clock.clock.deployed, layers);
+        assert!((clock.clock.unmodeled_remainder - remainder).abs() < 1e-9);
+        assert_eq!(clock.hits, [(0.0, 1, cap, 1.0), (1.0, 1, cap, 1.0), (1.5, 2, cap, 1.0)]);
+        assert_eq!(clock.clock.child_projectiles, if cap == 5.0 { 5 } else { 0 });
+    }
+}
+
+#[test]
+fn three_plus_three_only_adds_two_to_the_existing_group() {
+    let mut clock = Clock::new(State::default());
+    let profile = profile(5.0, true);
+    clock.deploy(0.0, &profile, 3.0);
+    clock.advance(0.25);
+    clock.deploy(0.25, &profile, 3.0);
+    clock.advance(2.0);
+    assert_eq!(clock.explosions(), [(0.25, 5.0, "merge")]);
+    assert_eq!(clock.clock.merged, 2.0);
+    assert_eq!(clock.clock.unmodeled_remainder, 0.0);
+    assert_eq!(clock.hits, [(0.0, 1, 3.0, 1.0), (0.25, 2, 5.0, 1.0)]);
+}

@@ -110,6 +110,8 @@ pub enum EventKind {
     Deploy,
     Merge { added: f64 },
     Embed,
+    Singularity,
+    OrbRadial,
     Explosion { trigger: &'static str },
     Children { count: i64 },
     Child,
@@ -144,6 +146,10 @@ impl Projectiles {
     pub fn new(state: State) -> Self {
         Projectiles { state, groups: Vec::new(), active: None, shots: 0, children_alive: Vec::new(), deployed: 0.0, merged: 0.0,
                       explosions: 0, singularities: 0, child_projectiles: 0, unmodeled_remainder: 0.0, events: None }
+    }
+
+    pub(crate) fn is_orb(&self) -> bool {
+        self.groups.last().is_some_and(|g| g.profile.kind != STUG)
     }
 
     fn record(&mut self, time: f64, id: usize, kind: EventKind) {
@@ -252,15 +258,15 @@ impl Projectiles {
             return 0.0;
         }
         let full = quantity.trunc();
-        let mut fractions: Vec<f64> = vec![1.0; full as usize];
-        if quantity - full > 1e-9 {
-            fractions.push(quantity - full);
-        }
-        for weight in fractions {
+        let fraction = quantity - full;
+        for weight in std::iter::repeat_n(1.0, full as usize).chain((fraction > 1e-9).then_some(fraction)) {
             let current = self.active.filter(|&id| {
                 let g = &self.groups[id];
                 g.alive && g.generation == generation && g.profile.kind == profile.kind
             });
+            if !isolated && current.is_some_and(|id| self.groups[id].stacks >= profile.max_stack) {
+                break;
+            }
             match (isolated, current) {
                 (false, Some(id)) => self.merge(out, time, id, weight * profile.initial_stack),
                 _ => {
@@ -275,10 +281,14 @@ impl Projectiles {
             if batch != 0.0 && self.shots as f64 >= batch {
                 self.shots = 0;
                 let wait = self.state.wait;
-                for id in 0..self.groups.len() {
-                    if self.groups[id].alive && self.groups[id].generation == generation {
-                        self.schedule(out, time + wait, ACT_MANUAL, id);
+                if isolated {
+                    for id in 0..self.groups.len() {
+                        if self.groups[id].alive && self.groups[id].generation == generation {
+                            self.schedule(out, time + wait, ACT_MANUAL, id);
+                        }
                     }
+                } else if let Some(id) = self.active.filter(|&id| self.groups[id].generation == generation) {
+                    self.schedule(out, time + wait, ACT_MANUAL, id);
                 }
                 return wait;
             }
@@ -321,6 +331,7 @@ impl Projectiles {
             }
         }
         if profile.kind == MQ && self.state.mq_augment && self.groups[id].parts.orb_radial.is_some() {
+            self.record(time, id, EventKind::OrbRadial);
             self.hit(out, id, ORB_RADIAL, 1.0, None);
         }
         if self.active == Some(id) {
@@ -346,6 +357,7 @@ impl Projectiles {
             }
             ACT_SINGULARITY if time < self.groups[id].expires => {
                 let interval = self.groups[id].profile.singularity_interval;
+                self.record(time, id, EventKind::Singularity);
                 self.hit(out, id, SINGULARITY, interval, None);
                 self.schedule(out, time + interval, ACT_SINGULARITY, id);
             }

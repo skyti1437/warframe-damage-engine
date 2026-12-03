@@ -33,6 +33,15 @@ impl SimCatalog {
         }
         let mut variants = Self::index(take("manualModVariants"), &[]);
         variants.retain(|path, _| !utility.contains_key(path));
+        // Explicit replay-only cards use their exported identity and rank, just
+        // like manual variants outside the frozen default selector.
+        let augment = crate::data::MQ_AUGMENT;
+        if let Some(raw) = data.mods.get(augment).filter(|r| r["effects"][0]["upgradeType"] == crate::data::MQ_AUGMENT_EFFECT) {
+            let mut row = raw.clone();
+            retain_fields(&mut row, &["path", "nameEn", "nameZh", "maxRank", "baseDrain", "compatibility",
+                "modFamily", "polarity", "rarity"]);
+            variants.insert(augment.into(), row);
+        }
         Self {
             weapons: Self::index(take("weapons"), &["path", "nameEn", "nameZh", "weaponType", "rivenType", "available", "issue",
                 "buildAvailable", "buildIssue", "analysisAvailable", "analysisIssue", "exalted", "disposition", "fireModes", "innateElementCandidates"]),
@@ -82,6 +91,8 @@ pub(super) struct Scenario<'a> {
     pub perfect_reload: bool,
     pub beacon_guided: bool,
     pub elemental_ammo: ElementalAmmo,
+    pub battacor_charges: Option<u64>,
+    pub zymos_contact: Option<(usize, f64)>,
     pub state: Option<&'a Map<String, Value>>,
 }
 
@@ -203,6 +214,48 @@ fn reconifex_ammo(external: &Value) -> SimResult<ElementalAmmo> {
     Ok(result)
 }
 
+fn validate_projectile_state(state: &Map<String, Value>, weapon: &Value, mode: usize) -> SimResult<()> {
+    let name = text(&weapon["nameEn"]);
+    if let Some(n) = state.get("battacorCharges") {
+        integer(n, "battacorCharges", 1, 3)?;
+        if name != "Battacor" || mode != 1 { return Err("battacorCharges 需要 Battacor 副射".into()); }
+    }
+    let overlap = state.get("zymosChildOverlap").map_or("off", text);
+    match overlap {
+        "ideal-contact" if name == "Zymos" && mode == 0 => {
+            let arrival = state.get("zymosChildArrivalSeconds").ok_or("ideal-contact 需要 zymosChildArrivalSeconds")?;
+            number(arrival, "zymosChildArrivalSeconds", 0.0, 600.0)?;
+            if let Some(n) = state.get("zymosChildContacts") { integer(n, "zymosChildContacts", 0, 5)?; }
+        }
+        "off" if !state.contains_key("zymosChildArrivalSeconds") && !state.contains_key("zymosChildContacts") => {}
+        _ => return Err("邪莫斯子孢子接触需要有效的 zymosChildOverlap 策略".into()),
+    }
+    if let Some(v) = state.get("orbAbsorbedDamageTypes") {
+        if name != "Mutalist Quanta" || mode != 1 { return Err("吸收向量需要 Mutalist Quanta 副射".into()); }
+        let vector = object(v, "orbAbsorbedDamageTypes")?;
+        if vector.is_empty() { return Err("吸收伤害向量不能为空".into()); }
+        check_keys(vector, &["DT_IMPACT", "DT_PUNCTURE", "DT_SLASH", "DT_FIRE", "DT_FREEZE",
+            "DT_ELECTRICITY", "DT_POISON", "DT_EXPLOSION", "DT_CORROSIVE", "DT_GAS", "DT_MAGNETIC",
+            "DT_RADIATION", "DT_VIRAL"], "orbAbsorbedDamageTypes")?;
+        for amount in vector.values() { number(amount, "orbAbsorbedDamageTypes", 0.0, f32::MAX as f64)?; }
+    }
+    if state.contains_key("projectileMode") || state.contains_key("detonateAfterShots") || state.contains_key("detonationWaitSeconds") {
+        let simulor = matches!(name, "Simulor" | "Synoid Simulor") && mode == 0;
+        if !(simulor || (name == "Mutalist Quanta" && mode == 1)) {
+            return Err("球体策略需要 Simulor 主射击或 Mutalist Quanta 副射".into());
+        }
+        match state.get("projectileMode").map(text) {
+            Some("manual") if simulor => {
+                integer(state.get("detonateAfterShots").ok_or("手动引爆需要 detonateAfterShots")?, "detonateAfterShots", 1, 20)?;
+                if let Some(wait) = state.get("detonationWaitSeconds") { number(wait, "detonationWaitSeconds", 0.0, 600.0)?; }
+            }
+            Some("stacked" | "isolated") if !state.contains_key("detonateAfterShots") && !state.contains_key("detonationWaitSeconds") => {}
+            _ => return Err("无效的球体引爆策略".into()),
+        }
+    }
+    Ok(())
+}
+
 fn strip_ratio(body: &Map<String, Value>, key: &str, alias: &str) -> SimResult<f64> {
     let read = |name| body.get(name).map(|v| number(v, name, 0.0, 1.0)).transpose();
     let (left, right) = (read(key)?, read(alias)?);
@@ -271,6 +324,10 @@ impl<'a> Request<'a> {
             }
             data.enemy(text(&enemy["path"])).ok_or("enemy 缺少战斗数据")?
         };
+        for key in ["battacorCharges", "zymosChildOverlap", "zymosChildContacts", "zymosChildArrivalSeconds",
+            "projectileMode", "detonateAfterShots", "detonationWaitSeconds", "orbAbsorbedDamageTypes"] {
+            if body.contains_key(key) { return Err(format!("{key} 需要放入 combatState")); }
+        }
         let nested = if get("scenario").is_null() { None } else { Some(object(get("scenario"), "scenario")?) };
         if body.contains_key("conditionalStacks") || nested.is_some_and(|s| s.contains_key("conditionalStacks")) {
             return Err("conditionalStacks 由已装备的 MOD 推导".into());
@@ -292,13 +349,18 @@ impl<'a> Request<'a> {
             return Err("triggerPolicy 必须为 emergent 或 assumed_max".into());
         }
         let state = scenario_value("combatState").map(|v| object(v, "combatState")).transpose()?;
-        if let Some(state) = state {
+        // Validate both spellings before the nested scenario takes precedence.
+        for value in body.get("combatState").into_iter().chain(nested.and_then(|s| s.get("combatState"))) {
+            let state = object(value, "combatState")?;
+            validate_projectile_state(state, weapon, mode)?;
             check_keys(state, &["gaugeChargingHeadshots", "channeling", "overshields", "frameArmor", "sprintMultiplier",
                 "energyPool", "frameShield", "aimGliding", "sliding", "infiniteAmmo", "zymosChildOverlap",
                 "meleeRoute", "meleeStance", "meleeCombo", "meleeTargetDistance", "selfShieldBreakForced",
                 "selfShieldBreakAt", "selfShieldBreakInterval", "selfOverguardBreakAt", "selfOverguardBreakInterval",
                 "selfShieldHitAt", "selfShieldHitInterval", "equipFromPrimaryAt", "equipFromPrimaryInterval",
-                "perfectCharge", "abilityUseAt", "abilityUseInterval", "energySpent", "energySpendPerSecond", "abilityUses"], "combatState")?;
+                "perfectCharge", "abilityUseAt", "abilityUseInterval", "energySpent", "energySpendPerSecond", "abilityUses",
+                "battacorCharges", "zymosChildArrivalSeconds", "zymosChildContacts", "orbAbsorbedDamageTypes",
+                "projectileMode", "detonateAfterShots", "detonationWaitSeconds"], "combatState")?;
             for key in ["perfectCharge", "channeling", "overshields", "aimGliding", "sliding", "infiniteAmmo", "selfShieldBreakForced"] {
                 boolean(state.get(key), &format!("combatState.{key}"))?;
             }
@@ -321,9 +383,6 @@ impl<'a> Request<'a> {
                 if state.get(key).is_some_and(|v| !v.is_string()) { return Err(format!("{key} 必须为字符串")); }
             }
             if let Some(v) = state.get("meleeTargetDistance") { number(v, "meleeTargetDistance", 0.0, f64::MAX)?; }
-            if state.get("zymosChildOverlap").is_some_and(|v| v != "off") {
-                return Err("当前模拟支持邪莫斯的默认直接命中和寄生爆炸".into());
-            }
         }
         let gauge_heads = boolean(state.and_then(|v| v.get("gaugeChargingHeadshots")), "combatState.gaugeChargingHeadshots")?;
         optional_distance("detonationDelaySeconds")?;
@@ -346,6 +405,10 @@ impl<'a> Request<'a> {
             distance: optional_distance("distance")?,
             nearest: optional_distance("nearestEnemyDistance")?,
             policy, gauge_heads, state,
+            battacor_charges: state.and_then(|s| s.get("battacorCharges")).and_then(Value::as_u64),
+            zymos_contact: state.filter(|s| s.get("zymosChildOverlap") == Some(&json!("ideal-contact")))
+                .map(|s| (s.get("zymosChildContacts").and_then(Value::as_u64).unwrap_or(5) as usize,
+                    num(&s["zymosChildArrivalSeconds"]))),
             perfect_reload: boolean(perfect, "perfectReload")?,
             beacon_guided: boolean(guided, "beaconGuided")?,
             elemental_ammo: if reconifex { reconifex_ammo(get("externalBuffs"))? } else { ElementalAmmo::default() },

@@ -23,10 +23,14 @@ struct Packet {
     native_cooldown: f64,
     contact_shiver: bool,
     shiver_scale: f64,
+    shiver_fixed: Option<f64>,
     additional: Vec<ObjectId>,
     lingering: Option<(ObjectId, f64, f64)>,
-    stug: Option<stackable::Profile>,
+    stackable: Option<stackable::Profile>,
     stackable_parts: Vec<(String, ObjectId)>,
+    fixed_radial: bool,
+    zymos_parent: bool,
+    zymos_child: bool,
     requires_full_ammo: bool,
     mode: usize,
     cedo_glaive: bool,
@@ -36,8 +40,10 @@ impl Packet {
     fn new(fields: ModdedFields) -> Self {
         Self { fields, radial: false, victim_crit: false, delayed_event: false,
             head_only: false, body_only: false, persist_after_kill: false, impact_delay: 0.0,
-            charge_before_fire: false, native_cooldown: 0.0, contact_shiver: false, shiver_scale: 1.0,
-            additional: Vec::new(), lingering: None, stug: None, stackable_parts: Vec::new(), requires_full_ammo: false, mode: 0, cedo_glaive: false }
+            charge_before_fire: false, native_cooldown: 0.0, contact_shiver: false, shiver_scale: 1.0, shiver_fixed: None,
+            additional: Vec::new(), lingering: None, stackable: None, stackable_parts: Vec::new(),
+            fixed_radial: false, zymos_parent: false, zymos_child: false, requires_full_ammo: false,
+            mode: 0, cedo_glaive: false }
     }
 }
 
@@ -46,6 +52,60 @@ enum AttackVariant { Ordinary, Melee(i64), ChargedVolley(u64) }
 
 type ViewKey = (usize, AttackVariant, bool, bool, bool, u64, u64, Vec<u64>);
 type ViewIds = (ObjectId, Option<ObjectId>);
+
+// The carrier copies the native upgrade buckets. Child creation queries the
+// source again, including conditional upgrades that changed during the frame.
+#[derive(Clone, Copy, Default)]
+struct UpgradeBuckets {
+    flat_base: f32,
+    stacking: f32,
+    flat: f32,
+    product: Option<f32>,
+    set: Option<f32>,
+    set_base: Option<f32>,
+}
+
+impl UpgradeBuckets {
+    fn query(mut self, terms: &[Effect], kind: &str, flat: f32) -> Self {
+        for term in terms.iter().filter(|e| e.upgrade == kind) {
+            let v = term.value as f32;
+            match term.operation.as_str() {
+                "ADD_BASE" => self.flat_base += v,
+                "STACKING_MULTIPLY" => self.stacking += v,
+                "MULTIPLY" => self.product = Some(self.product.unwrap_or(1.0) * v),
+                "ADD" => self.flat += v,
+                "SET" => self.set = Some(v),
+                "SET_BASE" => self.set_base = Some(v),
+                _ => {}
+            }
+        }
+        self.flat += flat;
+        self
+    }
+
+    fn get(self, base: f32) -> f32 {
+        self.set.unwrap_or(((self.set_base.unwrap_or(base) + self.flat_base) * (1.0 + self.stacking)
+            + self.flat) * self.product.unwrap_or(1.0))
+    }
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct SporePacket {
+    source: ObjectId,
+    blast: bool,
+    amount: u64,
+    crit: u64,
+    multiplier: u64,
+    weight: u64,
+}
+
+#[derive(Default)]
+struct Spores {
+    carriers: Vec<(ObjectId, Vec<(i64, f64)>)>,
+    terms: FxHashMap<ObjectId, Vec<Effect>>,
+    packets: FxHashMap<(SporePacket, ObjectId, u64), ObjectId>,
+    contacts: FxHashMap<ObjectId, SporePacket>,
+}
 
 #[derive(Default)]
 struct Views {
@@ -74,6 +134,7 @@ struct Provider<'a> {
     onos_cost: Option<f64>,
     onos_crit_per_hit: f64,
     views: RefCell<Views>,
+    spores: RefCell<Spores>,
 }
 
 impl Provider<'_> {
@@ -155,24 +216,36 @@ impl Provider<'_> {
         packet.requires_full_ammo |= profile["battery"]["regenPerSecond"].is_number();
         packet.charge_before_fire = truth(&profile["charge"]["beforeFire"]);
         packet.native_cooldown = num(&mode["nativeFireCooldownSeconds"]);
-        let stug = &profile["stackable"];
-        if stug["kind"] == "stug" {
-            let config = stug_profile(stug, packet.fields.magazine)?;
-            for (name, kind) in [("embed", ReplayPart::StugEmbed), ("explosion", ReplayPart::StugExplosion),
-                ("child", ReplayPart::StugChild)] {
-                if stug[name].is_object() {
-                    let part = self.part(index, mode, &effects, &stug[name], kind, count)?;
+        packet.zymos_parent = self.weapon.req.scenario.zymos_contact.is_some_and(|(n, _)| n > 0) && profile["childSpawnAudit"].is_object();
+        let record = &profile["stackable"];
+        if record.is_object() {
+            let config = stackable_profile(record, packet.fields.magazine)?;
+            let parts: &[(&str, ReplayPart)] = match config.kind {
+                stackable::STUG => &[("embed", ReplayPart::StugEmbed), ("explosion", ReplayPart::StugExplosion),
+                    ("child", ReplayPart::StugChild)],
+                stackable::SIMULOR => &[("merge", ReplayPart::OrbMerge), ("explosion", ReplayPart::OrbExplosion),
+                    ("singularity", ReplayPart::Singularity)],
+                _ => &[("merge", ReplayPart::OrbMerge), ("explosion", ReplayPart::OrbExplosion)],
+            };
+            for &(name, kind) in parts {
+                if record[name].is_object() {
+                    let part = self.part(index, mode, &effects, &record[name], kind, count)?;
                     packet.stackable_parts.push((name.into(), views.push(part)));
                 }
             }
-            if truth(&stug["chargedStacks"]) {
+            if config.kind == stackable::MQ {
+                if let Some(part) = self.absorbed_orb(index, record)? {
+                    packet.stackable_parts.push(("orbRadial".into(), views.push(part)));
+                }
+            }
+            if truth(&record["chargedStacks"]) {
                 packet.fields.ammo_cost *= config.initial_stack;
                 packet.requires_full_ammo = true;
             }
-            packet.stug = Some(config);
+            packet.stackable = Some(config);
         }
         let mut radials = Vec::new();
-        if packet.stug.is_none() && !truth(&profile["pureRadial"]) {
+        if packet.stackable.is_none() && !truth(&profile["pureRadial"]) {
             for (ordinal, part) in rows(&profile["radials"]).iter().chain(profile.get("radial").filter(|p| p.is_object())).enumerate() {
                 if num(&part["armingDistance"]) > self.weapon.req.scenario.distance.unwrap_or(f64::INFINITY) {
                     continue;
@@ -184,7 +257,7 @@ impl Provider<'_> {
                 radials.push(views.push(radial));
             }
         }
-        if let Some(part) = profile.get("lingering").filter(|v| packet.stug.is_none() && v.is_object()) {
+        if let Some(part) = profile.get("lingering").filter(|v| packet.stackable.is_none() && v.is_object()) {
             let field = self.part(index, mode, &effects, part, ReplayPart::Field, count)?;
             packet.lingering = Some((views.push(field), num(&part["tick_rate"]), num(&part["duration_seconds"])));
         }
@@ -210,16 +283,103 @@ impl Provider<'_> {
         let radial = radials.first().copied();
         if let Some(id) = radial { views.packets[id].additional.extend(radials.into_iter().skip(1)); }
         let result = (views.push(packet), radial);
+        if views.packets[result.0].zymos_parent {
+            effects.retain(|e| e.classify(0, self.weapon.req, false).status == 0);
+            self.spores.borrow_mut().terms.insert(result.0, effects);
+        }
         views.index.insert(key, result);
         Ok(result)
+    }
+
+    fn spore_source(&self, stacks: replay::SourceStacks) -> ReplayResult<ObjectId> {
+        self.resolve(ResolveInput { form: "selected", stacks, live_types: None, last_round: false,
+            melee_component: None }).map(|(object, _)| object)
+    }
+
+    fn spore_packet(&self, spec: SporePacket, co_source: ObjectId, live: f64) -> ReplayResult<ObjectId> {
+        let mut spores = self.spores.borrow_mut();
+        let key = (spec, co_source, live.to_bits());
+        if let Some(&id) = spores.packets.get(&key) { return Ok(id); }
+        let co = "WEAPON_DAMAGE_IF_VICTIM_PROC_ACTIVE";
+        let mut terms: Vec<_> = spores.terms[&spec.source].iter().filter(|e|
+            !matches!(e.upgrade.as_str(), "WEAPON_CRIT_CHANCE" | "WEAPON_CRIT_DAMAGE" | "WEAPON_FIRE_ITERATIONS"
+                | "WEAPON_DAMAGE_AMOUNT" | "WEAPON_DAMAGE_IF_VICTIM_PROC_ACTIVE") &&
+            !(spec.blast && e.upgrade == "RUNTIME_COLD_STACK_DAMAGE")).cloned().collect();
+        if !spec.blast {
+            terms.extend(spores.terms[&co_source].iter().filter(|e| e.upgrade == co).cloned());
+        }
+        let amount = f64::from_bits(spec.amount);
+        let mut mode = self.weapon.modes[0].clone();
+        mode["multishot"] = json!(1);
+        mode["damage"] = if spec.blast {
+            json!({"types":{"DT_POISON":amount}, "source":"ExplosiveAttack", "procChance":0.30000001})
+        } else {
+            json!({"types":{"DT_PUNCTURE":amount * 0.5, "DT_SLASH":amount * 0.5},
+                "source":"AttackData", "procChance":0, "forcedProcs":["PT_KNOCKBACK"]})
+        };
+        let forced_cold = terms.iter().filter(|e| e.upgrade == "RUNTIME_COLD_STACK_DAMAGE")
+            .filter_map(|e| e.runtime_chance).fold(0.0_f64, f64::max);
+        if forced_cold > 0.0 {
+            for term in terms.iter_mut().filter(|e| e.upgrade == "RUNTIME_COLD_STACK_DAMAGE") {
+                term.clear_runtime_chance();
+            }
+        }
+        let mut fields = self.weapon.reduce(0, &mode, &Value::Null, &terms, false, live, true, false, &[])
+            .map_err(ReplayError::Unsupported)?;
+        fields.crit_chance = wfcore_lib::mods::Num::F(f64::from_bits(spec.crit));
+        fields.base_crit_chance = wfcore_lib::mods::Num::F(0.05);
+        fields.crit_multiplier = f64::from_bits(spec.multiplier);
+        fields.radial_only = true;
+        fields.weakpoint_damage_bonus = 0.0;
+        fields.weakpoint_crit_chance_bonus = wfcore_lib::mods::Num::F(0.0);
+        fields.weakpoint_crit_chance_relative = wfcore_lib::mods::Num::F(0.0);
+        fields.headshot_bonus_multiplier = 1.0;
+        fields.multishot = f64::from_bits(spec.weight);
+        let mut packet = Packet::new(fields);
+        packet.radial = true;
+        packet.delayed_event = true;
+        packet.zymos_child = true;
+        packet.victim_crit = spec.blast;
+        packet.contact_shiver = !spec.blast;
+        packet.shiver_fixed = (forced_cold > 0.0).then_some(forced_cold);
+        let id = self.views.borrow_mut().push(packet);
+        spores.packets.insert(key, id);
+        if !spec.blast && (terms.iter().any(|e| e.upgrade == co) ||
+            self.effects.sources.iter().any(|s| s.effects.iter().any(|e| e.upgrade == co))) {
+            spores.contacts.insert(id, spec);
+        }
+        Ok(id)
+    }
+
+    fn absorbed_orb(&self, index: usize, record: &Value) -> SimResult<Option<Packet>> {
+        let Some(multiplier) = self.effects.mq_augment_rank.and_then(|rank| record["orbMultipliers"][rank].as_f64())
+            else { return Ok(None); };
+        let Some(vector) = self.weapon.req.scenario.state.and_then(|s| s.get("orbAbsorbedDamageTypes"))
+            else { return Ok(None); };
+        let mut mode = self.weapon.modes[index].clone();
+        mode["multishot"] = json!(1);
+        mode["damage"] = json!({"types": vector, "source":"RadialDamage", "critChance":0, "critMultiplier":1,
+            "procChance":0, "forcedProcs":[]});
+        let mut fields = self.weapon.reduce(index, &mode, &Value::Null, &[], false, 0.0, true, false, &[])?;
+        // Absorbed damage already has its final types, including any individual base elements.
+        let mut damage = named(vector);
+        damage.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        fields.damage_types.0 = damage.into_iter().map(|(kind, v)| (wfcore_lib::mods::intern(&kind), v * multiplier)).collect();
+        fields.dot_base_damage = 0.0;
+        let mut packet = Packet::new(fields);
+        packet.mode = index;
+        packet.radial = true;
+        packet.fixed_radial = true;
+        Ok(Some(packet))
     }
 
     fn part(&self, index: usize, source: &Value, effects: &[Effect],
             part: &Value, kind: ReplayPart, status_count: f64) -> SimResult<Packet> {
         let stug = matches!(kind, ReplayPart::StugEmbed | ReplayPart::StugExplosion | ReplayPart::StugChild);
+        let stackable = stug || matches!(kind, ReplayPart::OrbMerge | ReplayPart::OrbExplosion | ReplayPart::Singularity);
         let prep = self.weapon.prepare_replay_part(index, kind, || {
             let mut mode = source.clone();
-            if stug {
+            if stackable {
                 mode["multishot"] = json!(1.0);
                 mode["chargeDamageMultiplier"] = Value::Null;
             }
@@ -234,7 +394,7 @@ impl Provider<'_> {
                 if let Some(chance) = part["status_chance"].as_f64() {
                     damage["procChance"] = json!(chance * source["multishot"].as_f64().unwrap_or(1.0));
                 }
-                if stug {
+                if stackable {
                     damage["critChance"] = part["critChance"].clone();
                     damage["critMultiplier"] = part["critMultiplier"].clone();
                     damage["procChance"] = part["statusChance"].clone();
@@ -259,7 +419,7 @@ impl Provider<'_> {
         } else { effects };
         // The fallback terminal burst uses its zero-status launch snapshot.
         let status_count = if kind != ReplayPart::Terminal
-            && (part["takes_condition_overload"] == true || (stug && part["takesConditionOverload"] == true)) {
+            && (part["takes_condition_overload"] == true || (stackable && part["takesConditionOverload"] == true)) {
             status_count
         } else { 0.0 };
         let mut fields = self.weapon.reduce_prepared(index, &prep, effects, status_count, false, &[]);
@@ -272,14 +432,19 @@ impl Provider<'_> {
             fields.weakpoint_crit_chance_relative = wfcore_lib::mods::Num::F(0.0);
             fields.headshot_bonus_multiplier = 1.0;
         }
-        if stug {
+        if stackable {
             fields.multishot = 1.0;
             fields.area_direct = stug_explosion;
             fields.radial_only = !stug_explosion;
-            fields.stackable_hit_event = true;
-            if kind != ReplayPart::StugChild {
+            fields.stackable_hit_event = stug;
+            if stug && kind != ReplayPart::StugChild {
                 fields.stack_native_fraction = fields.native_base_fraction;
             }
+        }
+        if kind == ReplayPart::Singularity {
+            fields.crit_chance = wfcore_lib::mods::Num::F(0.0);
+            fields.crit_multiplier = 1.0;
+            fields.noncrit_damage_multiplier = 1.0;
         }
         let mut packet = Packet::new(fields);
         packet.mode = index;
@@ -339,22 +504,29 @@ impl Provider<'_> {
     }
 }
 
-fn stug_profile(record: &Value, magazine: f64) -> SimResult<stackable::Profile> {
+fn stackable_profile(record: &Value, magazine: f64) -> SimResult<stackable::Profile> {
     let max_stack = num(&record["maxStack"]);
     let embed_seconds = num(&record["embedSeconds"]);
     let embed_interval = num(&record["embedInterval"]);
-    if max_stack < 1.0 || embed_seconds <= 0.0 || embed_interval <= 0.0
-        || !record["embed"].is_object() || !record["explosion"].is_object() {
-        return Err("史特克胶团档案缺少伤害部件或有效计时".into());
+    let kind = match text(&record["kind"]) {
+        "stug" if embed_seconds > 0.0 && embed_interval > 0.0 && record["embed"].is_object() => stackable::STUG,
+        "simulor" if num(&record["singularity"]["interval"]) > 0.0 => stackable::SIMULOR,
+        "mq" => stackable::MQ,
+        _ => return Err("未知或不完整的叠层弹体档案".into()),
+    };
+    if max_stack < 1.0 || !record["explosion"].is_object() || (kind != stackable::STUG &&
+        (!record["merge"].is_object() || num(&record["maxLife"]) <= 0.0 || num(&record["stackedLife"]) <= 0.0)) {
+        return Err("叠层弹体档案缺少伤害部件或有效计时".into());
     }
     let initial_stack = if truth(&record["chargedStacks"]) {
         magazine.clamp(1.0, max_stack)
     } else { num(&record["initialStack"]) };
     Ok(stackable::Profile {
-        kind: stackable::STUG, max_stack, initial_stack, embed_seconds, embed_interval,
+        kind, max_stack, initial_stack, embed_seconds, embed_interval,
         max_life: num(&record["maxLife"]), reset_life: truth(&record["resetLifeOnStack"]),
-        stacked_life: num(&record["stackedLife"]), merge_low: 0.0, merge_high: 0.0, merge_native: 0.0,
-        attach_at_stack: 0.0, singularity_interval: 0.0, child: record["child"].is_object(),
+        stacked_life: num(&record["stackedLife"]), merge_low: num(&record["mergeDamage"][0]), merge_high: num(&record["mergeDamage"][1]),
+        merge_native: psum(named(&record["merge"]["damage"]).into_iter().map(|(_, v)| v)),
+        attach_at_stack: num(&record["attachAtStack"]), singularity_interval: num(&record["singularity"]["interval"]), child: record["child"].is_object(),
         child_max: num(&record["childMaxCount"]), child_min: num(&record["childMinCount"]),
         child_life: num(&record["childLife"]), child_bounces: num(&record["childBounceCount"]),
         child_death_multiplier: num(&record["childDeathMultiplier"]),
@@ -446,6 +618,9 @@ impl ReplayProvider for Provider<'_> {
         if packet.radial { core.radial_only = true; }
         let mut stats = weapon::replay_stats(&packet.fields, core);
         stats.obj = object;
+        stats.fixed_radial = packet.fixed_radial;
+        stats.zymos = packet.zymos_parent.then_some((1.1, 1.0 / 60.0));
+        stats.snapshot_enervate = packet.zymos_child;
         stats.radial_victim_crit = packet.victim_crit;
         stats.delayed_radial_hit_event = packet.delayed_event;
         stats.head_only = packet.head_only;
@@ -456,6 +631,7 @@ impl ReplayProvider for Provider<'_> {
         stats.charge_volley = !packet.radial && self.weapon.profile(packet.mode)["chargeVolley"]["policy"] == "full-magazine";
         stats.native_fire_cooldown = packet.native_cooldown;
         stats.contact_shiver = packet.contact_shiver;
+        stats.contact_shiver_fixed = packet.shiver_fixed;
         stats.contact_shiver_scale = packet.shiver_scale;
         stats.charge_pool_cost = if packet.mode == 2 { self.onos_cost.unwrap_or(1.0) } else { 1.0 };
         stats.cedo_glaive = packet.cedo_glaive;
@@ -467,16 +643,91 @@ impl ReplayProvider for Provider<'_> {
         Ok(stats)
     }
 
+    fn zymos_carrier(&self, _: ObjectId, stacks: replay::SourceStacks, weights: Vec<(i64, f64)>) -> ReplayResult<ObjectId> {
+        let source = self.spore_source(stacks)?;
+        let mut spores = self.spores.borrow_mut();
+        let id = spores.carriers.len();
+        spores.carriers.push((source, weights));
+        Ok(id)
+    }
+
+    fn zymos_children_bounded(&self, _: ObjectId, snapshot: ObjectId, stacks: replay::SourceStacks, parent: f64,
+        later: Vec<(i64, f64)>, remaining: usize) -> ReplayResult<Vec<(ObjectId, ObjectId, f64)>> {
+        let (contacts, arrival) = self.weapon.req.scenario.zymos_contact.unwrap();
+        if contacts == 0 { return Ok(Vec::new()); }
+        let source = self.spore_source(stacks)?;
+        let spores = self.spores.borrow();
+        let (carrier, first) = &spores.carriers[snapshot];
+        let original = &spores.terms[carrier];
+        let current = &spores.terms[&source];
+        let profile = self.weapon.profile(0);
+        let declared = &profile["childSpawnAudit"]["childDeclarations"];
+        let fire_count = self.views.borrow().packets[*carrier].fields.multishot as f32;
+        let base = UpgradeBuckets::default().query(original, "WEAPON_DAMAGE_AMOUNT", 0.0).get(num(&profile["directTotal"]) as f32);
+        let cc = UpgradeBuckets::default().query(original, "WEAPON_CRIT_CHANCE", 0.0);
+        let cd = UpgradeBuckets::default().query(original, "WEAPON_CRIT_DAMAGE", 0.0)
+            .query(current, "WEAPON_CRIT_DAMAGE", 0.0).get(num(&declared["criticalMultiplier"]) as f32) as f64;
+        let cd = cd + psum(current.iter().filter(|e| e.upgrade == "RUNTIME_FINAL_CRIT_DAMAGE").map(|e| e.value));
+        if !fire_count.is_finite() || !base.is_finite() || !cd.is_finite() {
+            return Err(ReplayError::Unsupported("Zymos source values must be finite".into()));
+        }
+        let fraction = fire_count.fract();
+        let counts = [(fire_count.floor(), 1.0 - fraction as f64), (fire_count.ceil(), fraction as f64)];
+        let groups = counts.iter().filter(|(_, w)| *w > 0.0).count();
+        let total = parent.ceil() * groups as f64 * first.len() as f64 * later.len() as f64 * contacts as f64;
+        if !total.is_finite() || total > remaining as f64 {
+            return Err(ReplayError::Runaway("Zymos contact count exceeds replay limit".into()));
+        }
+        let mut cohorts = Vec::new();
+        for &(n, first_weight) in first {
+            for &(m, later_weight) in &later {
+                let mut retained = cc;
+                retained.flat += (n as f64 * 0.1) as f32;
+                let crit = retained.query(current, "WEAPON_CRIT_CHANCE", (m as f64 * 0.1) as f32).get(num(&declared["criticalChance"]) as f32);
+                for (count, weight) in counts.into_iter().filter(|(_, w)| *w > 0.0) {
+                    let amount = (base * count).trunc().max(0.0);
+                    if !crit.is_finite() || !amount.is_finite() {
+                        return Err(ReplayError::Unsupported("Zymos child packet exceeds native float range".into()));
+                    }
+                    cohorts.push((crit as f64, amount as f64, weight * first_weight * later_weight));
+                }
+            }
+        }
+        drop(spores);
+        let mut children = Vec::with_capacity(total as usize);
+        for (crit, amount, weight) in cohorts {
+            for i in 0..parent.ceil() as usize {
+                if i % 128 == 0 { self.check_signals()?; }
+                let spec = SporePacket { source, blast: false, amount: amount.to_bits(), crit: crit.to_bits(),
+                    multiplier: cd.to_bits(), weight: (weight * (parent - i as f64).min(1.0)).to_bits() };
+                let contact = self.spore_packet(spec, source, 0.0)?;
+                let blast = self.spore_packet(SporePacket { blast: true, amount: num(&declared["attack"]["Amount"]).to_bits(), ..spec }, source, 0.0)?;
+                children.extend(std::iter::repeat_n((contact, blast, arrival), contacts));
+            }
+        }
+        Ok(children)
+    }
+
+    fn refresh_hook(&self, object: ObjectId, _: bool) -> ReplayResult<Option<ObjectId>> {
+        Ok(self.spores.borrow().contacts.contains_key(&object).then_some(object))
+    }
+
+    fn refresh(&self, hook: ObjectId, stacks: replay::SourceStacks, live: f64, _: Option<bool>) -> ReplayResult<ObjectId> {
+        let spec = self.spores.borrow().contacts[&hook];
+        let source = self.spore_source(stacks)?;
+        self.spore_packet(spec, source, live)
+    }
+
     fn stats_links(&self, object: ObjectId) -> ReplayResult<StatsLinks> {
         let views = self.views.borrow();
         let packet = &views.packets[object];
-        let stackable = packet.stug.as_ref().map(|_| (object, packet.stackable_parts.clone()));
+        let stackable = packet.stackable.as_ref().map(|_| (object, packet.stackable_parts.clone()));
         Ok(StatsLinks { additional: packet.additional.clone(), lingering: packet.lingering, stackable, ..StatsLinks::default() })
     }
 
     fn stackable_profile(&self, object: ObjectId) -> ReplayResult<stackable::Profile> {
-        self.views.borrow().packets[object].stug.clone()
-            .ok_or_else(|| ReplayError::Unsupported("史特克胶团属性没有绑定档案".into()))
+        self.views.borrow().packets[object].stackable.clone()
+            .ok_or_else(|| ReplayError::Unsupported("叠层弹体属性没有绑定档案".into()))
     }
 }
 
@@ -603,7 +854,20 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
             kill_charged: truth(&v["killCharged"]), charge_before_fire: truth(&v["chargeBeforeFire"]),
             damage_scale: v["damageScale"].as_f64().unwrap_or(1.0), source_mode_charge: truth(&v["sourceModeKillChargeTrue"]),
         })
-    } else { None };
+    } else {
+        let record = weapon.mechanics("kill-charge-profiles");
+        (record["altMode"] == req.mode && record["primaryMode"] == 0 && !is_incarnon).then(|| {
+            let charges = req.scenario.battacor_charges.filter(|_| record["configurationKey"] == "battacorCharges");
+            CycleSpec {
+                hits: charges.map_or_else(|| num(&record["killsPerUse"]), |n| n as f64),
+                enter: num(&record["switchInSeconds"]), exit: num(&record["switchOutSeconds"]),
+                pool: num(&record["shotsPerGauge"]), charge_on: 2, kill_charged: true,
+                charge_before_fire: truth(&record["chargeBeforeFire"]),
+                damage_scale: charges.map_or_else(|| record["damageScale"].as_f64().unwrap_or(1.0), |n| n as f64),
+                source_mode_charge: truth(&record["sourceModeKillChargeTrue"]),
+            }
+        })
+    };
     let selected_burst = burst(weapon, req.mode, profile);
     let base_burst = burst(weapon, if cycle.is_some() { 0 } else { req.mode },
         if cycle.is_some() { base_profile } else { profile });
@@ -649,7 +913,8 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
         onos_cost, onos_crit_per_hit,
         initial_magnetic_stacks: defenses.magnetic as usize,
         beam_ramps: [calibrated_beam(weapon, 0), calibrated_beam(weapon, req.mode)],
-        pellet_spool: pellet_spool(weapon, req.mode), views: RefCell::new(Views::default()) };
+        pellet_spool: pellet_spool(weapon, req.mode), views: RefCell::new(Views::default()),
+        spores: RefCell::default() };
     let (initial, _) = provider.view(if schedule.is_some() { 0 } else { req.mode }, AttackVariant::Ordinary, false, &initial_stacks, false, false, 0.0, 0.0)?;
     let buzlok_primary = weapon.path == super::request::BUZLOK && req.mode == 0;
     let beacon = if buzlok_primary && req.scenario.beacon_guided {
@@ -691,6 +956,7 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
     let magnetic_electric_immune = super::magnetic::electricity_immune(target.record);
     let run = |weak_draw, cedo_start| {
         req.budget.evaluation()?;
+        provider.spores.borrow_mut().carriers.clear();
         let input = TrajectoryInput {
             window: req.window, rate: melee_rate.unwrap_or_else(|| weapon::attack_rate(fields)), forced_procs: forced_procs.clone(),
             onos: (req.mode == 1 && onos_cost.is_some()).then(|| {
@@ -709,6 +975,12 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
                 (num(&battery["delayEmptySeconds"]), num(&battery["delayPartialSeconds"]), regen)
             }),
             rate_spool, beacon, zenistar_disc,
+            projectile_state: stackable::State {
+                isolated: state("projectileMode") == "isolated",
+                manual: state("projectileMode") == "manual", detonate_after: state("detonateAfterShots").as_f64(),
+                wait: num(state("detonationWaitSeconds")), mq_augment: effects.mq_augment_rank.is_some(),
+                ..Default::default()
+            },
             shot_combo: (buzlok_primary && req.scenario.aiming)
                 .then(|| replay::ShotCombo::new(false, 5.0, 3.0, 0.5, 3.0).resetting()),
             shell: shell["reloadPerShell"].as_f64().map(|v| (num(&shell["reloadStart"]), v, num(&shell["reloadEnd"]))),
@@ -830,7 +1102,9 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
         let mut unsupported = effects.notes.clone();
         if let Some(s) = schedule { unsupported.extend(s.notes.iter().cloned()); }
         if truth(&profile["childSpawnAudit"]) {
-            unsupported.push("zymos-child-overlap-off-until-explicit-geometry-policy".into());
+            if req.scenario.zymos_contact.is_none() {
+                unsupported.push("zymos-child-overlap-off-until-explicit-geometry-policy".into());
+            }
             unsupported.push("zymos-child-external-source-context-defaults".into());
         }
         if req.scenario.cycle && is_incarnon && cycle.is_none() { unsupported.push("incarnon-cycle-data-unavailable".into()); }
@@ -877,6 +1151,8 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
                 Deploy => common("deploy"),
                 Embed => common("embed"),
                 Child => common("child"),
+                Singularity => common("singularity"),
+                OrbRadial => common("orbRadial"),
                 Merge { added } => { let mut row = common("merge"); row["addedStacks"] = json!(added); row }
                 Explosion { trigger } => { let mut row = common("explosion"); row["trigger"] = json!(trigger); row }
                 Children { count } => { let mut row = common("children-created"); row["count"] = json!(count); row }

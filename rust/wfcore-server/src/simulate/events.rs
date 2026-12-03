@@ -10,6 +10,7 @@ pub(super) struct Effects {
     pub sources: Vec<Trigger>,
     pub tier_terms: Vec<(String, f64, Vec<Effect>)>,
     pub notes: Vec<String>,
+    pub mq_augment_rank: Option<usize>,
     pub double_tap: Option<(f64, f64, f64)>,
 }
 
@@ -121,7 +122,10 @@ impl Effects {
         let req = weapon.req;
         let innate = weapon.innate;
         let double_tap = cards.iter().find_map(|card| super::mod_runtime::double_tap(card.raw, card.rank));
-        let mut result = Self { static_terms: effects, sources: Vec::new(), tier_terms: Vec::new(), notes: Vec::new(), double_tap };
+        let mq_augment_rank = cards.iter().find(|c| c.compatible &&
+            c.raw["path"] == crate::data::MQ_AUGMENT && c.raw["effects"][0]["upgradeType"] == crate::data::MQ_AUGMENT_EFFECT)
+            .map(|c| c.rank as usize);
+        let mut result = Self { mq_augment_rank, static_terms: effects, sources: Vec::new(), tier_terms: Vec::new(), notes: Vec::new(), double_tap };
         let mut innate_start = None;
         for (record, rank, arcane) in cards.iter().map(|c| (c.raw, c.rank, None))
                         .chain(arcanes.cards.iter().map(|c| (c.record, c.rank, Some(c))))
