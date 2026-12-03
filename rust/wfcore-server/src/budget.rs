@@ -1,8 +1,24 @@
 use serde_json::{Map, Value};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) const EXHAUSTED: &str = "compute_budget_exhausted";
+
+/// Cancellation and final result publication compete for one terminal transition.
+#[derive(Default)]
+pub(crate) struct RequestSignal {
+    state: AtomicU8,
+    #[cfg(test)]
+    pub after_charge: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl RequestSignal {
+    pub fn cancel(&self) -> bool {
+        self.state.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+    fn cancelled(&self) -> bool { self.state.load(Ordering::Acquire) == 1 }
+}
 
 /// Owned by the request. Every solver pass, including recursive solves, borrows this allowance.
 pub(crate) struct ComputeBudget {
@@ -10,11 +26,19 @@ pub(crate) struct ComputeBudget {
     pub seconds: f64,
     pub deadline: Instant,
     remaining: AtomicUsize,
-    cancelled: AtomicBool,
+    signal: Arc<RequestSignal>,
+    pub threads: usize,
+    pub stats: Option<BatchStats>,
 }
 
 impl ComputeBudget {
+    #[cfg(test)]
     pub fn new(started: Instant, fields: &Map<String, Value>) -> Result<Self, String> {
+        Self::configured(started, fields, 1, usize::MAX, Arc::default())
+    }
+
+    pub fn configured(started: Instant, fields: &Map<String, Value>, threads: usize,
+        quota_limit: usize, signal: Arc<RequestSignal>) -> Result<Self, String> {
         let profile = fields.get("profile").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
         let (cap, quota) = match profile.as_str() {
             "ultra" => (35.0, 80_000), "fast" => (60.0, 300_000),
@@ -26,30 +50,98 @@ impl ComputeBudget {
                 .ok_or("_searchBudgetSeconds must be a finite positive number")?.min(cap),
         };
         Ok(Self { started, seconds, deadline: started + Duration::from_secs_f64(seconds),
-            remaining: AtomicUsize::new(quota), cancelled: AtomicBool::new(false) })
+            remaining: AtomicUsize::new(quota.min(quota_limit)), signal, threads,
+            stats: (std::env::var("WF_OPTIMIZE_STATS").as_deref() == Ok("1")).then(|| BatchStats {
+                quota: quota.min(quota_limit), ..Default::default()
+            }) })
     }
 
     #[cfg(test)]
     pub(crate) fn with_test_quota(mut self, quota: usize) -> Self {
         self.remaining = AtomicUsize::new(quota);
+        if let Some(stats) = &mut self.stats { stats.quota = quota; }
         self
     }
 
     pub fn check(&self) -> Result<(), String> {
-        if self.cancelled.load(Ordering::Acquire) || Instant::now() >= self.deadline {
+        if self.signal.cancelled() || Instant::now() >= self.deadline {
             return Err(EXHAUSTED.into());
         }
         Ok(())
+    }
+
+    pub fn finish(&self) -> Result<(), String> {
+        self.check()?;
+        self.signal.state.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| ()).map_err(|_| EXHAUSTED.to_owned())
+    }
+
+    /// The coordinator reserves whole disjoint shards before starting any of them.
+    /// A failed reservation leaves the parent available for original-order serial billing.
+    pub fn reserve(&self, amount: usize) -> Option<Reservation<'_>> {
+        self.remaining.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(amount)).ok()?;
+        Some(Reservation { parent: self, budget: Self {
+            started: self.started, seconds: self.seconds, deadline: self.deadline,
+            remaining: AtomicUsize::new(amount), signal: self.signal.clone(), threads: 1, stats: None,
+        } })
     }
 
     /// Charge the actual uncached scoring operation, including direct (non-search) trials.
     pub fn evaluation(&self) -> Result<(), String> {
         self.check()?;
         if self.remaining.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_err() {
-            self.cancelled.store(true, Ordering::Release);
+            self.signal.cancel();
             return Err(EXHAUSTED.into());
         }
+        #[cfg(test)]
+        if let Some(hook) = self.signal.after_charge.get() { hook(); }
         Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct BatchStats {
+    quota: usize,
+    active: AtomicUsize,
+    peak: AtomicUsize,
+    window: AtomicUsize,
+}
+
+impl BatchStats {
+    pub fn shard(&self, window: usize) -> ActiveShard<'_> {
+        self.window.fetch_max(window, Ordering::Relaxed);
+        let active = self.active.fetch_add(1, Ordering::Relaxed) + 1;
+        self.peak.fetch_max(active, Ordering::Relaxed);
+        ActiveShard(self)
+    }
+}
+
+pub(crate) struct ActiveShard<'a>(&'a BatchStats);
+
+impl Drop for ActiveShard<'_> {
+    fn drop(&mut self) { self.0.active.fetch_sub(1, Ordering::Relaxed); }
+}
+
+impl Drop for ComputeBudget {
+    fn drop(&mut self) {
+        if let Some(stats) = &self.stats {
+            eprintln!("wf-optimize {}", serde_json::json!({
+                "seconds":self.started.elapsed().as_secs_f64(), "charged":stats.quota - *self.remaining.get_mut(),
+                "threads":self.threads, "active":stats.active.load(Ordering::Relaxed),
+                "peakShards":stats.peak.load(Ordering::Relaxed), "peakWindow":stats.window.load(Ordering::Relaxed),
+            }));
+        }
+    }
+}
+
+pub(crate) struct Reservation<'a> {
+    parent: &'a ComputeBudget,
+    pub budget: ComputeBudget,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.parent.remaining.fetch_add(*self.budget.remaining.get_mut(), Ordering::Relaxed);
     }
 }
 

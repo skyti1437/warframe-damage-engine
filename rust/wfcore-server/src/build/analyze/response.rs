@@ -24,7 +24,7 @@ pub(super) struct ResultContext<'a, 'b> {
     pub metric_name: &'a str,
     pub nodes: &'a [HardnessNode],
     pub work: &'a Cell<usize>,
-    pub limited: &'a Cell<usize>,
+    pub limited: bool,
     pub started: Instant,
     pub budget: Option<f64>,
     pub rejected: usize,
@@ -247,13 +247,13 @@ pub(super) fn payload(context: ResultContext<'_, '_>) -> SimResult<Value> {
     }
     let mut seen = HashSet::new();
     skipped.retain(|note| seen.insert(note.clone()));
-    let status = if limited.get() == 0 { "heuristic-best-found" } else {
+    let status = if !limited { "heuristic-best-found" } else {
         skipped.push("搜索达到交互预算，返回已找到的合法配装；未证明全局最优".into());
         "heuristic-budget-limited"
     };
     let empty = serde_json::Map::new();
     let negative_work = if *cached_recommendation { &empty } else { &recommendation.work };
-    let work = json!({"evaluations":work.get(), "memoHits":if *cached_recommendation { 0 } else { recommendation.memo_hits }, "limited":limited.get(),
+    let work = json!({"evaluations":work.get(), "memoHits":if *cached_recommendation { 0 } else { recommendation.memo_hits }, "limited":usize::from(*limited),
         "negative":negative_work, "elapsedSeconds":started.elapsed().as_secs_f64(), "budgetSeconds":budget, "status":status});
     let fingerprint = serde_json::to_value(eval.data.health()).map_err(|error| error.to_string())?;
     let mut result = json!({

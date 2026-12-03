@@ -1,4 +1,4 @@
-use super::SimResult;
+use super::{parallel::MAX_LAYOUTS, SimResult};
 use super::cards::Card;
 use super::evaluate::{Evaluation, Evaluator, Metric};
 use super::request::Scope;
@@ -231,7 +231,7 @@ impl<'a> Search<'a> {
             }
             if required.len() == self.required.len() + parts.len() {
                 required.sort_unstable();
-                if let Some(found) = super::optional_trial(self.beam(eval, &required, seed, settings))?.flatten() { return Ok(found); }
+                if let Some(found) = super::optional_trial(self.beam(&eval.optional_trial(), &required, seed, settings))?.flatten() { return Ok(found); }
             }
         }
         Err(format!("no capacity-valid build satisfies damage type {element}"))
@@ -262,7 +262,6 @@ impl<'a> Search<'a> {
     }
 
     fn beam_inner(&self, eval: &Evaluator<'_>, required: &[usize], seed: &[usize], settings: &Beam<'_>) -> SimResult<Option<Evaluation>> {
-        let deadline = eval.replay_options.phase_deadline(self.scope.profile);
         let riven_count = usize::from(eval.riven.is_some());
         let limit = self.scope.max.unwrap_or(eval.req.slot_count).min(eval.req.slot_count);
         let base_fill = required.len() + riven_count;
@@ -271,7 +270,6 @@ impl<'a> Search<'a> {
         }
         let slots = limit - base_fill;
         let score = |cards: &[usize]| eval.evaluate(cards, settings.metric, None, eval.fixed_exilus);
-        let score_only = |cards: &[usize]| eval.screen(cards, settings.metric);
         let eligible = |value: &Evaluation| -> SimResult<bool> {
             if let Some(element) = settings.element {
                 return eval.has_element(&value.cards, value.riven_slot, element);
@@ -288,7 +286,7 @@ impl<'a> Search<'a> {
         }
 
         let mut ranked = Vec::new();
-        let mut selected = required.to_vec();
+        let mut singles = Vec::new();
         for (i, card) in eval.cards.iter().enumerate() {
             if self.forbidden.contains(&i) || required.contains(&i) { continue; }
             if let Some(duplicate) = card.raw["optimizerDuplicateOf"].as_str() {
@@ -296,10 +294,16 @@ impl<'a> Search<'a> {
                     continue;
                 }
             }
-            selected.push(i);
-            if let Some(value) = eval.rank(&selected, settings.metric)? { ranked.push((i, value)); }
-            selected.pop();
+            singles.push(i);
         }
+        let bound = MAX_LAYOUTS * eval.score_bound(settings.metric);
+        let ranks = eval.batch(&singles, bound, |local, &card| {
+            let mut selected = EMPTY_CANDIDATE;
+            selected[..required.len()].copy_from_slice(required);
+            selected[required.len()] = card;
+            local.rank(&selected[..=required.len()], settings.metric)
+        })?;
+        ranked.extend(singles.into_iter().zip(ranks).filter_map(|(i, score)| score.map(|v| (i, v))));
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         let mut families = HashSet::new();
         let mut pool: Vec<_> = ranked.iter().map(|(i, _)| *i).filter(|i| {
@@ -341,12 +345,14 @@ impl<'a> Search<'a> {
         cards[..required.len()].copy_from_slice(required);
         let mut cache = HashMap::new();
         for depth in 0..slots {
-            if eval.replay_options.expired(deadline) { break; }
+            eval.req.budget.check()?;
             cache.clear();
             let mut scored = Vec::with_capacity(beam.len() * pool.len());
             let candidate_len = depth + 1;
             let cards = &mut cards[..required.len() + candidate_len];
-            'layer: for selection in &beam {
+            let mut first = Vec::new();
+            let mut positions = Vec::new();
+            for selection in &beam {
                 eval.req.budget.check()?;
                 for &card in &pool {
                     if selection[..depth].contains(&card) { continue; }
@@ -354,19 +360,29 @@ impl<'a> Search<'a> {
                     candidate[depth] = card;
                     let mut key = candidate;
                     key[..candidate_len].sort_unstable();
-                    let value = match cache.get(&key) {
-                        Some(value) => *value,
-                        None => {
-                            if eval.replay_options.expired(deadline) { break 'layer; }
-                            cards[required.len()..].copy_from_slice(&candidate[..candidate_len]);
-                            let value = score_only(cards)?;
-                            cache.insert(key, value);
-                            value
-                        }
-                    };
-                    if let Some(value) = value { scored.push((candidate, value)); }
+                    let ordinal = *cache.entry(key).or_insert_with(|| {
+                        first.push(candidate);
+                        first.len() - 1
+                    });
+                    positions.push((candidate, ordinal));
                 }
             }
+            let template = {
+                let mut layout = EMPTY_CANDIDATE;
+                layout[..required.len()].copy_from_slice(required);
+                layout
+            };
+            let full_layout = |candidate: &Candidate| {
+                let mut layout = template;
+                layout[required.len()..required.len() + candidate_len].copy_from_slice(&candidate[..candidate_len]);
+                layout
+            };
+            let scores = eval.batch(&first, bound, |local, candidate| {
+                local.screen(&full_layout(candidate)[..required.len() + candidate_len], settings.metric)
+            })?;
+            scored.extend(positions.into_iter().filter_map(|(candidate, ordinal)| {
+                scores[ordinal].map(|score| (candidate, score))
+            }));
             scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
             if scored.is_empty() { break; }
             if settings.element.is_none() {
@@ -376,11 +392,27 @@ impl<'a> Search<'a> {
                 }
             } else {
                 let mut exact = Vec::new();
-                for (selected, _) in survivors(eval.cards, scored, candidate_len, settings.width + 1, settings.niche) {
-                    cards[required.len()..].copy_from_slice(&selected[..candidate_len]);
-                    if let Some(value) = score(cards)? {
-                        exact.push((selected, value));
+                let survivors: Vec<_> = survivors(eval.cards, scored, candidate_len, settings.width + 1, settings.niche)
+                    .map(|(selected, _)| selected).collect();
+                // Different permutations of one survivor can hit the same ordered
+                // event layout. Commit between such jobs to preserve its cache charge.
+                let mut start = 0;
+                let mut sets = HashSet::new();
+                while start < survivors.len() {
+                    sets.clear();
+                    let mut end = start;
+                    while end < survivors.len() {
+                        let mut key = survivors[end];
+                        key[..candidate_len].sort_unstable();
+                        if eval.event_scores.is_some() && !sets.insert(key) { break; }
+                        end += 1;
                     }
+                    let group = &survivors[start..end];
+                    let values = eval.batch(group, bound, |local, candidate| {
+                        local.evaluate(&full_layout(candidate)[..required.len() + candidate_len], settings.metric, None, local.fixed_exilus)
+                    })?;
+                    exact.extend(group.iter().zip(values).filter_map(|(key, value)| value.map(|v| (*key, v))));
+                    start = end;
                 }
                 exact.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then(a.0.cmp(&b.0)));
                 scored = Vec::with_capacity(exact.len());
@@ -410,7 +442,7 @@ impl<'a> Search<'a> {
         let rounds = match settings.profile { "standard" => 3, "deep" => 12, _ => 0 };
         let mut seen = HashSet::from([best.cards.clone()]);
         for _ in 0..rounds {
-            if eval.replay_options.expired(deadline) { break; }
+            eval.req.budget.check()?;
             let base = best.cards.clone();
             let optional: Vec<_> = base.iter().enumerate().filter(|(_, i)| !required.contains(i)).collect();
             let mut improved = false;

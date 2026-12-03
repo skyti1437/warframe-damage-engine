@@ -3,9 +3,9 @@ use crate::simulate::{self, SimCatalog};
 use serde_json::{json, Value};
 use std::io::{self, Cursor, Read};
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use crate::budget::{ComputeBudget, EXHAUSTED};
+use crate::budget::{ComputeBudget, RequestSignal, EXHAUSTED};
 use std::thread;
 use tiny_http::{Header, Method, Request, Server, StatusCode};
 
@@ -14,6 +14,8 @@ const CONTENT_TYPE: &str = "application/json; charset=utf-8";
 
 pub struct Service {
     pub data: EngineData,
+    optimize_threads: usize,
+    quota_limit: usize,
     sim_catalog: SimCatalog,
     health_json: Arc<Vec<u8>>,
     catalog_json: Arc<Vec<u8>>,
@@ -23,12 +25,23 @@ pub struct Service {
 
 impl Service {
     pub fn new(mut data: EngineData) -> Result<Self> {
+        let option = |name, default| -> Result<usize> {
+            match std::env::var(name) {
+                Ok(value) => value.parse().map_err(|_| format!("{name} must be an unsigned integer").into()),
+                Err(std::env::VarError::NotPresent) => Ok(default),
+                Err(error) => Err(error.into()),
+            }
+        };
+        let configured = option("WF_OPTIMIZE_THREADS", 1)?;
+        if configured == 0 { return Err("WF_OPTIMIZE_THREADS must be positive".into()); }
+        let optimize_threads = configured.min(thread::available_parallelism().map_or(1, usize::from)).min(32);
+        let quota_limit = option("WF_COMPUTE_MAX_EVALUATIONS", usize::MAX)?;
         let health_json = Arc::new(serde_json::to_vec(&data.health())?);
         let catalog = catalog::build_for_service(&mut data)?;
         data.retain_runtime();
         let catalog_json = Arc::new(serde_json::to_vec(&catalog)?);
         let sim_catalog = SimCatalog::from_catalog(catalog, &data);
-        Ok(Self { data, sim_catalog, health_json, catalog_json, trait_matrix: Default::default(), analyze: Default::default() })
+        Ok(Self { data, optimize_threads, quota_limit, sim_catalog, health_json, catalog_json, trait_matrix: Default::default(), analyze: Default::default() })
     }
 
     pub fn health_json(&self) -> &[u8] { &self.health_json }
@@ -36,10 +49,10 @@ impl Service {
     pub fn catalog_json(&self) -> &[u8] { &self.catalog_json }
 
     fn dispatch(&self, method: &Method, target: &str, length: Option<&str>, body: impl Read) -> Reply {
-        self.dispatch_at(Instant::now(), method, target, length, body)
+        self.dispatch_at(Instant::now(), method, target, length, body, Arc::default())
     }
 
-    fn dispatch_at(&self, started: Instant, method: &Method, target: &str, length: Option<&str>, body: impl Read) -> Reply {
+    fn dispatch_at(&self, started: Instant, method: &Method, target: &str, length: Option<&str>, body: impl Read, signal: Arc<RequestSignal>) -> Reply {
         let path = target.split(['?', '#']).next().unwrap_or_default();
         match (method, path) {
             (Method::Get, "/api/health") => Reply { status: 200, cache: "no-store", body: Arc::clone(&self.health_json) },
@@ -48,11 +61,13 @@ impl Service {
                 match parse_object(length, body) {
                     Err(reply) => reply,
                     Ok(fields) => {
-                        let result = ComputeBudget::new(started, &fields).and_then(|budget| match path {
-                            "/api/build" => simulate::build::run(&self.data, &self.sim_catalog, &fields, &budget),
+                        let result = ComputeBudget::configured(started, &fields, self.optimize_threads, self.quota_limit, signal).and_then(|budget| match path {
+                            "/api/build" => simulate::build::run(&self.data, &self.sim_catalog, &fields, &budget)
+                                .and_then(|result| budget.finish().map(|_| result)),
                             "/api/trait-matrix" => simulate::build::trait_matrix::run(&self.data, &self.sim_catalog, &fields, &self.trait_matrix, &budget),
                             "/api/analyze" => simulate::build::analyze::run(&self.data, &self.sim_catalog, &fields, &self.analyze, &budget),
-                            _ => simulate::run(&self.data, &self.sim_catalog, &fields, &budget),
+                            _ => simulate::run(&self.data, &self.sim_catalog, &fields, &budget)
+                                .and_then(|result| budget.finish().map(|_| result)),
                         });
                         match result {
                             Ok(response) => Reply::json(200, &response),
@@ -112,7 +127,7 @@ impl Service {
         Ok(results)
     }
 
-    fn handle_request(&self, request: &mut Request, started: Instant) -> Reply {
+    fn handle_request(&self, request: &mut Request, started: Instant, signal: Arc<RequestSignal>) -> Reply {
         let method = request.method().clone();
         let target = request.url().to_owned();
         let headers = request.headers();
@@ -122,11 +137,11 @@ impl Service {
         // tiny_http 会在首次调用 as_reader 时发送 100 Continue。先经过校验，
         // 只有允许读取的请求才取得读取器。
         let body = DeferredBody(request);
-        self.dispatch_at(started, &method, &target, length.as_deref(), body)
+        self.dispatch_at(started, &method, &target, length.as_deref(), body, signal)
     }
 
-    fn respond(&self, mut request: Request, started: Instant) -> io::Result<()> {
-        let reply = self.handle_request(&mut request, started);
+    fn respond(&self, mut request: Request, started: Instant, signal: Arc<RequestSignal>) -> io::Result<()> {
+        let reply = self.handle_request(&mut request, started, signal);
         request.respond(reply.into_http())
     }
 
@@ -146,10 +161,10 @@ impl Service {
     fn workers(self: &Arc<Self>, server: &Arc<Server>, workers: usize, access: Option<RemoteAccess>)
         -> io::Result<Vec<thread::JoinHandle<()>>> {
         let access = access.map(Arc::new);
-        let occupied = Arc::new(AtomicBool::new(false));
+        let slot = Arc::new(ComputeSlot::default());
         let mut threads = Vec::with_capacity(workers);
         for index in 0..workers {
-            let (state, server, access, occupied) = (self.clone(), server.clone(), access.clone(), occupied.clone());
+            let (state, server, access, slot) = (self.clone(), server.clone(), access.clone(), slot.clone());
             threads.push(thread::Builder::new().name(format!("wf-http-{index}")).spawn(move || {
                 while let Ok(request) = server.recv() {
                     if let Some(reply) = access.as_ref().and_then(|access| access.reject(&request)) {
@@ -157,21 +172,16 @@ impl Service {
                         continue;
                     }
                     let started = Instant::now();
-                    let path = request.url().split(['?', '#']).next().unwrap_or("");
-                    if request.method() == &Method::Post && matches!(path,
-                        "/api/simulate" | "/api/build" | "/api/trait-matrix" | "/api/analyze") {
-                        if occupied.swap(true, Ordering::AcqRel) {
-                            let _ = request.respond(Reply::error(503, "engine_busy", "compute worker is busy").into_http());
-                            continue;
+                    match slot.admit(&request) {
+                        Ok(Some(permit)) => {
+                            let state = state.clone();
+                            let _ = thread::Builder::new().name("wf-compute".into()).spawn(move || {
+                                let _ = state.respond(request, started, permit.signal.clone());
+                                drop(permit);
+                            });
                         }
-                        let permit = ComputePermit(occupied.clone());
-                        let state = state.clone();
-                        let _ = thread::Builder::new().name("wf-compute".into()).spawn(move || {
-                            let _permit = permit;
-                            let _ = state.respond(request, started);
-                        });
-                    } else {
-                        let _ = state.respond(request, started);
+                        Ok(None) => { let _ = state.respond(request, started, Arc::default()); }
+                        Err(reply) => { let _ = request.respond(reply.into_http()); }
                     }
                 }
             })?);
@@ -181,10 +191,48 @@ impl Service {
 
 }
 
-struct ComputePermit(Arc<AtomicBool>);
+#[derive(Default)]
+struct ComputeSlot(Mutex<Option<(Option<String>, Arc<RequestSignal>)>>);
+
+impl ComputeSlot {
+    fn admit(self: &Arc<Self>, request: &Request) -> std::result::Result<Option<ComputePermit>, Reply> {
+        let path = request.url().split(['?', '#']).next().unwrap_or("");
+        let token = request.headers().iter().find(|h| h.field.equiv("X-WF-Cancel-Token"))
+            .map(|h| h.value.as_str()).filter(|token| (16..=128).contains(&token.len()));
+        if request.method() == &Method::Delete && path == "/api/compute" {
+            return Err(if self.cancel(token) { Reply::json(200, &json!({"cancelled":true})) }
+                else { Reply::error(404, "not_found", "no matching active computation") });
+        }
+        if request.method() == &Method::Post && matches!(path,
+            "/api/simulate" | "/api/build" | "/api/trait-matrix" | "/api/analyze") {
+            return self.acquire(token).map(Some)
+                .ok_or_else(|| Reply::error(503, "engine_busy", "compute worker is busy"));
+        }
+        Ok(None)
+    }
+
+    fn acquire(self: &Arc<Self>, token: Option<&str>) -> Option<ComputePermit> {
+        let mut active = self.0.lock().unwrap();
+        if active.is_some() { return None; }
+        let signal = Arc::<RequestSignal>::default();
+        *active = Some((token.map(str::to_owned), signal.clone()));
+        Some(ComputePermit { slot: self.clone(), signal })
+    }
+
+    fn cancel(&self, token: Option<&str>) -> bool {
+        self.0.lock().unwrap().as_ref().is_some_and(|(key, signal)| {
+            token.is_some() && token == key.as_deref() && signal.cancel()
+        })
+    }
+}
+
+struct ComputePermit {
+    slot: Arc<ComputeSlot>,
+    signal: Arc<RequestSignal>,
+}
 
 impl Drop for ComputePermit {
-    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+    fn drop(&mut self) { self.slot.0.lock().unwrap().take(); }
 }
 
 struct RemoteAccess {
@@ -400,7 +448,7 @@ mod tests {
             .with_header(Header::from_bytes("Content-Length", usize::MAX.to_string()).unwrap())
             .with_body_limit(MAX_REQUEST_BYTES)
             .into();
-        let reply = state().handle_request(&mut request, Instant::now());
+        let reply = state().handle_request(&mut request, Instant::now(), Arc::default());
         let body: Value = serde_json::from_slice(&reply.body).unwrap();
         assert_eq!(reply.status, 413);
         assert_eq!(body["error"]["code"], "request_too_large");
@@ -481,6 +529,68 @@ mod tests {
         assert_eq!(complete["responseCache"], "miss");
         assert_eq!(complete["searchWork"]["limited"], 0);
         assert_eq!(run(0).unwrap()["responseCache"], "exact-request-hit");
+    }
+
+    #[test]
+    fn cancel_admitted_replay_joins_before_reuse() {
+        use std::sync::{atomic::{AtomicBool, Ordering}, mpsc};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+        let mut service = Service::new(EngineData::load(root).unwrap()).unwrap();
+        service.optimize_threads = 4;
+        let slot = Arc::new(ComputeSlot::default());
+        let request = |method, path, token| -> Request {
+            let frame = tiny_http::TestRequest::new().with_method(method).with_path(path);
+            match token {
+                Some(token) => frame.with_header(Header::from_bytes("X-WF-Cancel-Token", token).unwrap()).into(),
+                None => frame.into(),
+            }
+        };
+        let token = Some("example-request-token");
+        let compute = || request(Method::Post, "/api/analyze", token);
+        let permit = slot.admit(&compute()).ok().flatten().unwrap();
+        let (ready, waiting) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let resume = Mutex::new(resume);
+        let armed = AtomicBool::new(true);
+        permit.signal.after_charge.set(Box::new(move || {
+            if thread::current().name() == Some("wf-optimize") && armed.swap(false, Ordering::Relaxed) {
+                ready.send(()).unwrap();
+                resume.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+        })).ok().unwrap();
+        let input = json!({"weapon":"/Lotus/Weapons/Tenno/LongGuns/PrimeBurston/PrimeBurston",
+            "profile":"fast","disposition":1.2,"slotCount":2,"stats":[{"code":"0","value":178},{"code":"1","value":143}],
+            "benchmarkTarget":{"level":170,"windowSeconds":0.1}}).to_string();
+        let dispatch = |signal| service.dispatch_at(Instant::now(), &Method::Post, "/api/analyze",
+            Some(&input.len().to_string()), input.as_bytes(), signal);
+        thread::scope(|s| {
+            let task = s.spawn(|| {
+                let reply = dispatch(permit.signal.clone());
+                drop(permit);
+                reply
+            });
+            waiting.recv_timeout(Duration::from_secs(15)).unwrap();
+            let busy = slot.admit(&compute()).err().unwrap();
+            assert_eq!(busy.status, 503);
+            assert_eq!(serde_json::from_slice::<Value>(&busy.body).unwrap()["error"]["code"], "engine_busy");
+            for path in ["/api/health", "/api/catalog"] {
+                assert!(slot.admit(&request(Method::Get, path, None)).ok().unwrap().is_none());
+                assert_eq!(service.dispatch(&Method::Get, path, None, io::empty()).status, 200);
+            }
+            assert_eq!(slot.admit(&request(Method::Delete, "/api/compute", None)).err().unwrap().status, 404);
+            assert_eq!(slot.admit(&request(Method::Delete, "/api/compute", token)).err().unwrap().status, 200);
+            assert!(slot.admit(&compute()).is_err());
+            release.send(()).unwrap();
+            let reply = task.join().unwrap();
+            let payload: Value = serde_json::from_slice(&reply.body).unwrap();
+            assert_eq!(reply.status, 200);
+            assert!(payload["searchWork"]["limited"].as_u64().unwrap() > 0);
+        });
+        let permit = slot.admit(&compute()).ok().flatten().unwrap();
+        let reply = dispatch(permit.signal.clone());
+        let result: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(result["responseCache"], "miss");
+        assert_eq!(result["searchWork"]["limited"], 0);
     }
 
     #[test]

@@ -68,9 +68,9 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
             value
         })
     };
-    let mut result = if let Some(value) = cached { value } else {
+    let mut result = if let Some(value) = cached { budget.finish()?; value } else {
         let value = super::solve(data, catalog, &body, super::SolveMode::TraitMatrix, budget)?;
-        budget.check()?;
+        budget.finish()?;
         let mut entries = cache.0.lock().unwrap();
         if let Some(index) = entries.iter().position(|(existing, _)| *existing == key) { entries.remove(index); }
         entries.push_back((key, value.clone()));
@@ -157,19 +157,29 @@ pub(super) fn calculate(eval: &Evaluator<'_>, best: &Evaluation, special: Option
             for (roll, count) in [("31", 3), ("21", 2)] {
                 let value = base * disposition * (riven_traits::structure(count, true, negative) / 1.1 * 1.1);
                 row[format!("shown_{roll}")] = json!(round(if negative { -value } else { value }, 2));
-                let mut gain = None;
+                row[format!("pct_{roll}")] = Value::Null;
                 if line.modeled {
-                    let riven = riven_traits::card(eval.data, vec![line.line(value, 0.0, value, negative)], 8, "AP_ATTACK")?;
-                    let trial = Evaluator { riven: Some(&riven), ..evaluator.clone() };
-                    let mut score = trial.score(&cards, Some(cards.len()), special, Metric::Events, None)?.unwrap_or(0.0);
-                    if reoptimized {
-                        let trial = Evaluator { riven: Some(&riven), ..elements.clone() };
-                        score = score.max(element_score(&trial, &search, &seeds)?);
-                    }
-                    if reference > 0.0 { gain = Some(round(percent(score, reference), 2)); }
-                    rivens.push(riven);
+                    rivens.push(riven_traits::card(eval.data, vec![line.line(value, 0.0, value, negative)], 8, "AP_ATTACK")?);
                 }
-                row[format!("pct_{roll}")] = json!(gain);
+            }
+            let fixed = |local: &Evaluator<'_>, riven: &Riven| {
+                let trial = Evaluator { riven: Some(riven), ..local.clone() };
+                Ok(trial.score(&cards, Some(cards.len()), special, Metric::Events, None)?.unwrap_or(0.0))
+            };
+            // Element searches consume a data-dependent budget between rolls.
+            let scores = if reoptimized {
+                let mut scores = Vec::new();
+                for riven in &rivens {
+                    let score = fixed(evaluator, riven)?;
+                    let trial = Evaluator { riven: Some(riven), ..elements.clone() };
+                    scores.push(score.max(element_score(&trial, &search, &seeds)?));
+                }
+                scores
+            } else {
+                evaluator.batch(&rivens, evaluator.score_bound(Metric::Events), fixed)?
+            };
+            for (roll, score) in ["31", "21"].into_iter().zip(scores) {
+                if reference > 0.0 { row[format!("pct_{roll}")] = json!(round(percent(score, reference), 2)); }
             }
             if !negative && line.modeled {
                 element_baselines(&elements, &scope, &mut baselines, &baseline_scores, &rivens, &mut row)?;
@@ -230,6 +240,7 @@ fn reference(eval: &Evaluator<'_>, best: &Evaluation, special: Option<&Card<'_>>
     let mut mods = Vec::new();
     let mut ablations = Map::new();
     let mut unmodeled = Vec::new();
+    let mut drops = Vec::new();
     for (i, (slot, slot_polarity, drain, index)) in layout.into_iter().enumerate() {
         let card = &eval.cards[index];
         let meta = catalog.mod_at(card.path).unwrap();
@@ -238,10 +249,13 @@ fn reference(eval: &Evaluator<'_>, best: &Evaluation, special: Option<&Card<'_>>
         if matches!(text(&eval.data.weapon_mechanics_overrides["mods"][card.path]["status"]), "event-unmodeled" | "unsupported") {
             unmodeled.push(slot);
         } else {
-            let dropped = replay(&without(&cards, i))?;
-            ablations.insert(slot.to_string(), json!(round(num(&dropped["windowDps"]), 2)));
+            drops.push((slot, without(&cards, i)));
         }
     }
+    let scores = eval.batch(&drops, eval.score_bound(Metric::Events), |local, (_, remaining)| {
+        Ok(round(num(&local.window(remaining, None, special)?["windowDps"]), 2))
+    })?;
+    for ((slot, _), score) in drops.into_iter().zip(scores) { ablations.insert(slot.to_string(), json!(score)); }
     let arcanes: Vec<_> = eval.arcanes.cards.iter().map(|card| {
         let row = catalog.arcanes.get(text(&card.record["path"])).unwrap_or(card.record);
         let mut item = json!({"path":card.record["path"], "rank":card.rank,
