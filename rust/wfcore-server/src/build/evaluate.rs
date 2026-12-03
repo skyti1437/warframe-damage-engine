@@ -6,7 +6,6 @@ use super::weapon::{Effect, Evolution, Weapon};
 use indexmap::IndexMap;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
 use wfcore_lib::{fx::FxHashMap, mods::ModdedFields, replay::Types, tables};
 use wfcore_lib::sustained::{sustained_status, SustainedInput};
 
@@ -32,27 +31,14 @@ pub(super) struct ReplayOptions<'a> {
     pub nodes: &'a [HardnessNode],
     pub branches: usize,
     pub evaluations: Option<&'a Cell<usize>>,
-    pub deadline: Option<Instant>,
-    pub limited: Option<&'a Cell<usize>>,
+    pub serial_trial: bool,
+    pub prior_scores: Option<&'a ScoreMap>,
     pub memo: Option<&'a super::search::BeamMemo>,
 }
 
 impl Default for ReplayOptions<'_> {
     fn default() -> Self {
-        Self { scale: None, nodes: &[], branches: 16, evaluations: None, deadline: None, limited: None, memo: None }
-    }
-}
-
-impl ReplayOptions<'_> {
-    pub fn phase_deadline(self, profile: &str) -> Option<Instant> {
-        let seconds = match profile { "ultra" => 5, "fast" => 8, "deep" => 45, _ => 15 };
-        self.deadline.map(|deadline| deadline.min(Instant::now() + Duration::from_secs(seconds)))
-    }
-
-    pub fn expired(self, deadline: Option<Instant>) -> bool {
-        if !deadline.is_some_and(|deadline| Instant::now() >= deadline) { return false; }
-        if let Some(limited) = self.limited { limited.set(limited.get() + 1); }
-        true
+        Self { scale: None, nodes: &[], branches: 16, evaluations: None, serial_trial: false, prior_scores: None, memo: None }
     }
 }
 
@@ -79,8 +65,10 @@ struct LayoutScore {
     score: f64,
 }
 
+pub(super) type ScoreMap = FxHashMap<LayoutKey, f64>;
+pub(super) const CACHE_LIMIT: usize = 8192;
 #[derive(Default)]
-pub(super) struct EventScores(RefCell<FxHashMap<LayoutKey, f64>>);
+pub(super) struct EventScores(pub RefCell<ScoreMap>);
 
 #[derive(Clone)]
 pub(super) struct Evaluator<'a> {
@@ -107,6 +95,12 @@ pub(super) struct Evaluator<'a> {
 }
 
 impl Evaluator<'_> {
+    // A caller may recover from a domain error and continue searching. Its
+    // remaining allowance must exclude only work preceding that error.
+    pub fn optional_trial(&self) -> Self {
+        Self { replay_options: ReplayOptions { serial_trial: true, ..self.replay_options }, ..self.clone() }
+    }
+
     pub fn window(&self, selected: &[usize], riven_slot: Option<usize>, special: Option<&Card<'_>>) -> SimResult<Value> {
         let (effects, skipped) = self.terms(selected, riven_slot, special, true);
         let (fields, _, _) = self.panel_fields(self.req, &effects, &skipped, None)?;
@@ -273,11 +267,14 @@ impl Evaluator<'_> {
             let mut layout = [usize::MAX; 8];
             layout[..selected.len()].copy_from_slice(selected);
             let key = (layout, riven_slot);
-            if let Some(&score) = cache.0.borrow().get(&key) { return Ok(Some(score)); }
+            if let Some(&score) = cache.0.borrow().get(&key)
+                .or_else(|| self.replay_options.prior_scores.and_then(|scores| scores.get(&key))) {
+                return Ok(Some(score));
+            }
             let score = self.score_uncached(selected, riven_slot, special, metric, element)?;
             if let Some(score) = score {
                 let mut scores = cache.0.borrow_mut();
-                if scores.len() < 8192 { scores.insert(key, score); }
+                if scores.len() + self.replay_options.prior_scores.map_or(0, ScoreMap::len) < CACHE_LIMIT { scores.insert(key, score); }
             }
             return Ok(score);
         }
@@ -381,6 +378,7 @@ impl Evaluator<'_> {
         for position in positions {
             let original_elements = elements(selected, position);
             let mut try_order = |order: &[usize], (first, rest): (u8, u8)| -> SimResult<()> {
+                self.req.budget.check()?;
                 let signatures = &mut seen[first as usize];
                 let bit = 1 << rest;
                 if *signatures & bit != 0 { return Ok(()); }

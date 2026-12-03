@@ -16,6 +16,10 @@ const HELP: &str = "用法：wfcore-server [--data-dir <PATH>] [--host <IP>] [--
   --simulate-batch  读取 JSON 批次并逐条输出模拟状态与响应
   --build-batch     读取 JSON 批次并逐条输出配卡状态与响应
   --request-batch   读取带 method 和 path 的 JSON 批次，逐条输出状态与响应
+  WF_OPTIMIZE_THREADS 指定单次求解总线程数，默认 1，上限为可用 CPU 数和 32 的较小值，重回放最多 4 路
+  WF_OPTIMIZE_STATS=1 向标准错误输出耗时、实际扣费与分片峰值
+  WF_COMPUTE_MAX_EVALUATIONS 可进一步降低每个请求的实际评分配额
+  计算 POST 可携带 16–128 字节的 X-WF-Cancel-Token，用同一令牌 DELETE /api/compute 可取消
   WF_SERVER_THREADS 指定 HTTP 工作线程数（1–32），默认 2；远端监听需要 WF_SERVER_BEARER_TOKEN";
 
 #[derive(PartialEq, Eq)]

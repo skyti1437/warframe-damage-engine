@@ -48,8 +48,8 @@ pub(super) fn recommend(center: &Evaluator<'_>, integrated: &Evaluator<'_>, sear
         let lines: Vec<_> = codes.into_iter().filter(|code| seen.insert(*code)).filter_map(line).cloned().collect();
         if lines.len() < 2 { continue; }
         let riven = riven_traits::card(center.data, lines, 8, "AP_ATTACK")?;
-        let center = Evaluator { riven: Some(&riven), ..center.clone() };
-        let integrated = Evaluator { riven: Some(&riven), ..integrated.clone() };
+        let center = Evaluator { riven: Some(&riven), ..center.optional_trial() };
+        let integrated = Evaluator { riven: Some(&riven), ..integrated.optional_trial() };
         if let Some(value) = super::super::optional_trial(optimize(&center, &integrated, search, metric, false, route_sensitive, false))? {
             archetypes.push(value.cards);
         }
@@ -64,12 +64,9 @@ pub(super) fn recommend(center: &Evaluator<'_>, integrated: &Evaluator<'_>, sear
         Ok(best)
     };
     let is_fusion = |line: &Value| traits.iter().any(|rule| rule.fusion && line["code"] == rule.code);
-    let mut ranked = Vec::new();
-    for line in &positive {
-        if traits.iter().any(|rule| rule.modeled && line["code"] == rule.code) {
-            ranked.push((fit_bases(std::slice::from_ref(line))?, line));
-        }
-    }
+    let modeled: Vec<_> = positive.iter().filter(|line| traits.iter()
+        .any(|rule| rule.modeled && line["code"] == rule.code)).collect();
+    let mut ranked = memo.positive(center, &bases, &modeled, metric)?;
     ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(text(&a.1["code"]).cmp(text(&b.1["code"]))));
     if ranked.len() < count { return Err("not enough supported Riven stats for this weapon".into()); }
     let mut shortlist: Vec<_> = ranked.iter().take(8).map(|entry| entry.1).collect();
@@ -206,6 +203,36 @@ struct Fits {
 }
 
 impl Fits {
+    fn positive<'a>(&self, eval: &Evaluator<'_>, bases: &[Vec<usize>], lines: &[&'a Value], metric: Metric<'_>)
+        -> SimResult<Vec<(f64, &'a Value)>> {
+        let jobs: Vec<_> = lines.iter().flat_map(|&line| bases.iter().map(move |base| (line, base))).collect();
+        let mut scores = Vec::with_capacity(jobs.len());
+        // Each (line, base) is unique. Hits/evictions are processed immediately in
+        // original order. Only batch misses that all fit in the remaining cache.
+        for group in jobs.chunks(8) {
+            let keys: Vec<_> = group.iter().map(|&(line, base)| (base.clone(), json!([line]).to_string(),
+                matches!(metric, Metric::WindowDps))).collect();
+            let cache = self.scores.borrow();
+            let independent = cache.len() + group.len() <= 256 && keys.iter().all(|key| !cache.contains_key(key));
+            drop(cache);
+            if !independent || eval.req.budget.threads == 1 {
+                for &(line, base) in group { scores.push(self.fit(eval, base, std::slice::from_ref(line), metric)?); }
+                continue;
+            }
+            let subsets = 1 << group.iter().map(|(_, base)| base.len()).max().unwrap();
+            let bound = subsets * super::super::parallel::MAX_LAYOUTS * eval.score_bound(metric);
+            let values = eval.batch(group, bound, |local, &(line, base)| {
+                let riven = riven_traits::card(local.data, vec![line.clone()], 8, "AP_ATTACK")?;
+                best_fixed(&Evaluator { riven: Some(&riven), ..local.clone() }, base, metric, false)
+            })?;
+            self.scores.borrow_mut().extend(keys.into_iter().zip(values.iter().copied()));
+            scores.extend(values);
+        }
+        Ok(lines.iter().zip(scores.chunks_exact(bases.len())).map(|(&line, values)| {
+            (values.iter().copied().fold(f64::NEG_INFINITY, f64::max), line)
+        }).collect())
+    }
+
     fn fit(&self, eval: &Evaluator<'_>, cards: &[usize], lines: &[Value], metric: Metric<'_>) -> SimResult<f64> {
         let key = (cards.to_vec(), serde_json::to_string(lines).map_err(|error| error.to_string())?,
             matches!(metric, Metric::WindowDps));

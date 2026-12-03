@@ -39,8 +39,8 @@ pub(super) fn screen(center: &Evaluator<'_>, integrated: &Evaluator<'_>, search:
     let solve = |choice: &Value, search: &Search<'_>, card: Option<&Riven>| -> SimResult<(Evolution, Evaluation)> {
         let req = Request { choices: choice, ..center.req.clone() };
         let evolution = Evolution::resolve(center.data, &req)?;
-        let center = Evaluator { evolution: &evolution, riven: card, ..center.clone() };
-        let integrated = Evaluator { evolution: &evolution, riven: card, ..integrated.clone() };
+        let center = Evaluator { evolution: &evolution, riven: card, ..center.optional_trial() };
+        let integrated = Evaluator { evolution: &evolution, riven: card, ..integrated.optional_trial() };
         let result = if card.is_some() {
             optimize_actual(&center, &integrated, search, baseline, metric, false, sensitive)?
         } else { optimize(&center, &integrated, search, metric, false, sensitive, false)? };

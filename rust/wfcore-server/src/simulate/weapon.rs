@@ -1,7 +1,10 @@
 use super::{named, num, rows, text, truth, request::Request, SimResult};
 use crate::data::{EngineData, BUILD_LABEL};
 use serde_json::{json, Value};
-use std::{cell::{OnceCell, RefCell}, ops::Deref, rc::Rc, sync::Arc};
+use std::{cell::RefCell, ops::Deref, rc, sync::{Arc, OnceLock}};
+// Keep the existing effect setters source-compatible with the mechanics module.
+// Their copy-on-write pointer and resettable row now use synchronized storage.
+use std::sync::{Arc as Rc, OnceLock as OnceCell};
 use wfcore_lib::{
     fx::FxHashMap, mods::{self, ClassifiedEffect, EffectInput, ModdedFields, ModsPrep, Num, Row},
     pymath::psum, replay::{Stats, Types}, tables::{self, Core},
@@ -12,7 +15,7 @@ pub(super) struct Effect {
     pub value: f64,
     pub double_on_heavy_melee: bool,
     pub condition: Option<String>,
-    definition: Rc<EffectDefinition>,
+    definition: Arc<EffectDefinition>,
 }
 
 impl Deref for Effect {
@@ -23,7 +26,7 @@ impl Deref for Effect {
 
 #[derive(Clone)]
 pub(super) struct EffectDefinition {
-    row: OnceCell<Arc<Row>>,
+    row: OnceLock<Arc<Row>>,
     pub upgrade: String,
     pub operation: String,
     pub dtype: Option<String>,
@@ -44,14 +47,16 @@ pub(super) struct EffectDefinition {
 }
 
 impl Effect {
+    pub(in crate::simulate) fn prepare_row(&self) { self.row(); }
+
     pub fn export(raw: &Value, source: &str) -> Self {
         let string = |key: &str| raw[key].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
         Self {
             value: num(&raw["valuePerRank"]),
             double_on_heavy_melee: false,
             condition: string("conditionTag"),
-            definition: Rc::new(EffectDefinition {
-                row: OnceCell::new(),
+            definition: Arc::new(EffectDefinition {
+                row: OnceLock::new(),
                 upgrade: string("upgradeType").unwrap_or_else(|| "NONE".into()),
                 operation: string("operation").unwrap_or_else(|| "ADD".into()),
                 dtype: raw["damageType"].as_str().map(str::to_owned), symbol: string("symbolFilter"),
@@ -471,12 +476,11 @@ pub(super) fn is_weapon_effect(upgrade: &str) -> bool {
 }
 
 #[derive(Default)]
-struct ModeCache {
-    profile: OnceCell<Value>,
-    panel: OnceCell<Result<ModsPrep, String>>,
-    attack: OnceCell<Result<ModsPrep, String>>,
-    innate: OnceCell<Vec<Effect>>,
-    parts: RefCell<FxHashMap<ReplayPart, Rc<ModsPrep>>>,
+pub(in crate::simulate) struct ModeCache {
+    profile: OnceLock<Value>,
+    panel: OnceLock<Result<ModsPrep, String>>,
+    attack: OnceLock<Result<ModsPrep, String>>,
+    innate: OnceLock<Vec<Effect>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -493,7 +497,8 @@ pub(super) struct Weapon<'a> {
     pub incarnon: &'a Value,
     pub innate: &'a [Value],
     passive: &'a Value,
-    cache: Rc<[ModeCache]>,
+    pub(in crate::simulate) cache: Arc<[ModeCache]>,
+    parts: rc::Rc<RefCell<FxHashMap<(usize, ReplayPart), rc::Rc<ModsPrep>>>>,
 }
 
 fn numeric(value: &Value, default: Num) -> Num {
@@ -508,13 +513,18 @@ fn nonzero(value: &Value, default: f64) -> f64 {
 
 impl<'a> Weapon<'a> {
     pub fn new(data: &'a EngineData, req: &'a Request<'a>) -> Self {
+        let cache = (0..rows(&req.weapon["fireModes"]).len()).map(|_| ModeCache::default()).collect();
+        Self::with_cache(data, req, cache)
+    }
+
+    pub(in crate::simulate) fn with_cache(data: &'a EngineData, req: &'a Request<'a>, cache: Arc<[ModeCache]>) -> Self {
         let path = text(&req.weapon["path"]);
         let reference = data.mechanics.get("combat-reference").unwrap_or(&Value::Null);
         let modes = rows(&req.weapon["fireModes"]);
         let passive = &data.mechanics.get("weapon-passives").unwrap_or(&Value::Null)["weapons"][path];
         Self { data, req, path, modes, reference, incarnon: &reference["incarnon"][path],
             passive, innate: rows(&passive["innate"]),
-            cache: (0..modes.len()).map(|_| ModeCache::default()).collect() }
+            cache, parts: Default::default() }
     }
 
     pub fn is_incarnon(&self, index: usize) -> bool {
@@ -731,16 +741,17 @@ impl<'a> Weapon<'a> {
     }
 
     pub fn prepare_replay_part(&self, index: usize, part: ReplayPart,
-        prepare_mode: impl FnOnce() -> Value) -> SimResult<Rc<ModsPrep>> {
+        prepare_mode: impl FnOnce() -> Value) -> SimResult<rc::Rc<ModsPrep>> {
         self.cached_part(index, part, || self.prepare(index, &prepare_mode(), self.profile(index), false, true))
     }
 
     fn cached_part(&self, index: usize, part: ReplayPart,
-        prepare: impl FnOnce() -> SimResult<ModsPrep>) -> SimResult<Rc<ModsPrep>> {
-        let mut parts = self.cache[index].parts.borrow_mut();
-        if let Some(prep) = parts.get(&part) { return Ok(Rc::clone(prep)); }
-        let prep = Rc::new(prepare()?);
-        parts.insert(part, Rc::clone(&prep));
+        prepare: impl FnOnce() -> SimResult<ModsPrep>) -> SimResult<rc::Rc<ModsPrep>> {
+        let mut parts = self.parts.borrow_mut();
+        let part = (index, part);
+        if let Some(prep) = parts.get(&part) { return Ok(rc::Rc::clone(prep)); }
+        let prep = rc::Rc::new(prepare()?);
+        parts.insert(part, rc::Rc::clone(&prep));
         Ok(prep)
     }
 

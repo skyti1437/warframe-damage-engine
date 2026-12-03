@@ -7,6 +7,7 @@ mod evaluate;
 mod forma;
 mod modular;
 mod projectiles;
+mod parallel;
 mod request;
 mod response;
 mod search;
@@ -163,6 +164,7 @@ fn solve(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, m
         cards: &cards, riven: riven.as_ref(), fixed_exilus: fixed_exilus.as_ref(), arcanes: &arcanes,
         arcane_panel: &arcane_panel, evolution: &evolution, external: &buffs.effects,
         capacity_limit: capacity_limit - fixed["drain"].as_i64().unwrap_or(0), shells: &catalog.set_shells, replay_options: Default::default(), event_scores: None };
+    parallel::prepare(&evaluator)?;
     let search = Search::new(&evaluator, &scope)?;
     if let Some(input) = analysis {
         return analyze::calculate(&evaluator, &search, input, catalog, raw_weapon, fixed, rejected);

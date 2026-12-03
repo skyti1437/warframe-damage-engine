@@ -1,6 +1,6 @@
 use super::{num, rows, text, SimResult};
 use crate::data::{retain_fields, EngineData, Records};
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, sync::Arc};
 use serde_json::{json, Map, Value};
 
 pub(crate) struct SimCatalog {
@@ -107,7 +107,7 @@ pub(super) struct Request<'a> {
     pub weapon: &'a Value,
     pub mode: usize,
     pub exported_mode_panel: bool,
-    pub target: Rc<Value>,
+    pub target: Arc<Value>,
     pub damage_model: String,
     pub enhancements: Value,
     pub enhancement_notes: Vec<String>,
@@ -400,7 +400,7 @@ impl<'a> Request<'a> {
         if supplied("kitgunParts") || (!reconifex && supplied("externalBuffs")) {
             return Err("当前模拟范围未支持此配装".into());
         }
-        Ok(Self { body, melee, stance_polarity, weapon, mode, exported_mode_panel: false, target: Rc::new(target), damage_model, enhancements, enhancement_notes, level, steel,
+        Ok(Self { body, melee, stance_polarity, weapon, mode, exported_mode_panel: false, target: Arc::new(target), damage_model, enhancements, enhancement_notes, level, steel,
             strip: strip_ratio(body, "armourStrip", "armorStrip")?,
             elemental_strip: strip_ratio(body, "elementalArmourStrip", "elementalArmorStrip")?,
             budget, aim, window, forced, scenario, slot_count,

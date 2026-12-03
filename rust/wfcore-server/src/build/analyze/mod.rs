@@ -30,7 +30,6 @@ pub(super) struct Input<'a> {
     cache: &'a Cache,
     timeline_seconds: Option<f64>,
     work: Cell<usize>,
-    limited: Cell<usize>,
 }
 
 pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, Value>, cache: &Cache, budget: &crate::budget::ComputeBudget) -> SimResult<Value> {
@@ -195,11 +194,12 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
     if let Some(mut result) = cache.results.lock().unwrap().get(&key) {
         result["searchWork"]["budgetSeconds"] = json!(budget.seconds);
         result["searchStatus"]["work"]["budgetSeconds"] = json!(budget.seconds);
+        budget.finish()?;
         result["responseCache"] = json!("exact-request-hit");
         return Ok(result);
     }
     let input = Input { requested_target: target, disposition, rank, physical, card, unsupported, fields, weapon: &weapon, cache, timeline_seconds,
-        work: Cell::new(0), limited: Cell::new(0) };
+        work: Cell::new(0) };
     let result = super::solve(data, catalog, &body, super::SolveMode::Analyze(&input), budget)?;
     if result["searchWork"]["limited"] == 0 {
         cache.results.lock().unwrap().insert(key, result.clone(), 32);
@@ -213,10 +213,8 @@ pub(super) fn calculate(eval: &Evaluator<'_>, search: &Search<'_>, input: &Input
     let profile = search.scope.profile;
     let fast = matches!(profile, "ultra" | "fast");
     let work = &input.work;
-    let limited = &input.limited;
-    let deadline = Some(eval.req.budget.deadline);
     let eval = Evaluator { replay_options: ReplayOptions { branches: if fast { 4 } else { 16 },
-        evaluations: Some(work), deadline, limited:Some(limited), ..Default::default() }, ..eval.clone() };
+        evaluations: Some(work), ..Default::default() }, ..eval.clone() };
     let metric = if fast { Metric::Events } else { Metric::WindowDps };
     let metric_name = if fast { METRIC } else { "windowedDps" };
     let mut fallback = None;
@@ -241,7 +239,6 @@ fn search_result(eval: &Evaluator<'_>, search: &Search<'_>, input: &Input<'_>, c
     let ultra = profile == "ultra";
     let started = eval.req.budget.started;
     let budget = Some(eval.req.budget.seconds);
-    let limited = &input.limited;
     let statics_profile = if ultra { "fast" } else { profile };
     let statics_metric = if statics_profile == "fast" { METRIC } else { "windowedDps" };
     let signature = cache::key(eval, search, input, statics_profile, statics_metric);
@@ -262,7 +259,7 @@ fn search_result(eval: &Evaluator<'_>, search: &Search<'_>, input: &Input<'_>, c
         response::payload(response::ResultContext {
             input, catalog, meta, exilus: &exilus, search, integrated: &integrated, center: &center,
             baseline, actual, metric, metric_name, nodes, work: &input.work, started, budget,
-            limited: &Cell::new(1), rejected, unsupported: input.unsupported.clone(),
+            limited: true, rejected, unsupported: input.unsupported.clone(),
             recommendation: &Default::default(), cached_recommendation: false,
             baseline_eval: &integrated, actual_eval: &integrated, route: None,
         })
@@ -371,19 +368,17 @@ fn search_result(eval: &Evaluator<'_>, search: &Search<'_>, input: &Input<'_>, c
         let (value, archetypes) = recommendation::recommend(&center, &integrated, search, input, &searched_baseline,
             text(&meta["rivenType"]), metric, route_sensitive)?;
         if value.negative.is_empty() { unsupported.push("no-objective-neutral-supported-negative-stat".into()); }
-        if let Some(key) = signature.filter(|_| limited.get() == 0) {
-            new_statics = Some((key, archetypes));
-        }
+        new_statics = signature.map(|key| (key, archetypes));
         value
     };
     let result = response::payload(response::ResultContext {
         input, catalog, meta, exilus: &exilus, search, integrated: &integrated, center: &center,
         baseline: &baseline, actual: &actual, metric, metric_name, nodes: &nodes, work: &input.work,
-        started, budget, limited, rejected, unsupported, recommendation: &recommendation, cached_recommendation,
+        started, budget, limited: false, rejected, unsupported, recommendation: &recommendation, cached_recommendation,
         baseline_eval, actual_eval: &actual_eval, route: route.as_ref().map(|value| &value.report),
     })?;
-    eval.req.budget.check()?;
-    if let Some((key, archetypes)) = new_statics.filter(|_| limited.get() == 0) {
+    eval.req.budget.finish()?;
+    if let Some((key, archetypes)) = new_statics {
         let mut cache = input.cache.statics.lock().unwrap();
         let mut entry = cache.get(&key).unwrap_or(cache::Statics {
             cards:searched_baseline.cards.clone(), baseline_score:searched_baseline.score, nodes:nodes.clone(), archetypes,
@@ -400,19 +395,29 @@ fn optimize_actual(card_center: &Evaluator<'_>, card_integrated: &Evaluator<'_>,
     let mut actual = optimize(card_center, card_integrated, search, metric, ultra, route_sensitive, false)?;
     let floors = subsets(&baseline.cards, &card_center, search);
     let mut best_floor: Option<Evaluation> = None;
-    for cards in &floors {
-        let start = if ultra && search.element().is_none() {
-            card_center.fixed(cards, Some(cards.len()), metric, None)?
-        } else { card_center.evaluate(cards, metric, search.element(), card_center.fixed_exilus)? };
+    let integrated_nodes = card_integrated.replay_options.nodes;
+    let element = search.element();
+    let bound = 2 * super::parallel::MAX_LAYOUTS * card_center.score_bound(metric) + card_integrated.score_bound(metric);
+    let values = card_center.batch(&floors, bound, |local, cards| {
+        let integrated = Evaluator { replay_options: ReplayOptions { nodes: integrated_nodes, ..local.replay_options },
+            ..local.clone() };
+
+        let start = if ultra && element.is_none() {
+            local.fixed(cards, Some(cards.len()), metric, None)?
+        } else { local.evaluate(cards, metric, element, local.fixed_exilus)? };
         if let Some(mut value) = start {
             if ultra {
-                value = card_center.evaluate(&value.cards, metric, search.element(), card_center.fixed_exilus)?.unwrap_or(value);
+                value = local.evaluate(&value.cards, metric, element, local.fixed_exilus)?.unwrap_or(value);
             }
-            if !card_integrated.replay_options.nodes.is_empty() {
-                value = card_integrated.fixed(&value.cards, value.riven_slot, metric, search.element())?.unwrap_or(value);
+            if !integrated.replay_options.nodes.is_empty() {
+                value = integrated.fixed(&value.cards, value.riven_slot, metric, element)?.unwrap_or(value);
             }
-            if best_floor.as_ref().is_none_or(|best| value.score > best.score) { best_floor = Some(value); }
+            return Ok(Some(value));
         }
+        Ok(None)
+    })?;
+    for value in values.into_iter().flatten() {
+        if best_floor.as_ref().is_none_or(|best| value.score > best.score) { best_floor = Some(value); }
     }
     if let Some(floor) = best_floor.filter(|floor| floor.score > actual.score) { actual = floor; }
     Ok(actual)
@@ -423,11 +428,13 @@ fn optimize(center: &Evaluator<'_>, integrated: &Evaluator<'_>, search: &Search<
     let candidates = search.analysis_candidates(center, metric, ultra, route_sensitive, provisional)?;
     let mut best: Option<Evaluation> = None;
     let mut seen = HashSet::new();
-    for row in candidates {
-        if !seen.insert((row.cards.clone(), row.riven_slot)) { continue; }
-        let row = if integrated.replay_options.nodes.is_empty() { row } else {
-            integrated.fixed(&row.cards, row.riven_slot, metric, None)?.unwrap_or(row)
-        };
+    let finalists: Vec<_> = candidates.into_iter().filter(|row| seen.insert((row.cards.clone(), row.riven_slot))).collect();
+    let values = if integrated.replay_options.nodes.is_empty() { finalists } else {
+        integrated.batch(&finalists, integrated.score_bound(metric), |local, row| {
+            Ok(local.fixed(&row.cards, row.riven_slot, metric, None)?.unwrap_or_else(|| row.clone()))
+        })?
+    };
+    for row in values {
         if best.as_ref().is_none_or(|value| row.score > value.score) { best = Some(row); }
     }
     best.ok_or_else(|| "no finalists to score".into())
@@ -492,7 +499,6 @@ fn warm_refine(eval: &Evaluator<'_>, search: &Search<'_>, mut best: Evaluation,
     pool.sort_by_key(|index| (!witness.contains(index), !families.contains(&eval.cards[*index].family), *index));
     let mut seen = HashSet::from([best.cards.clone()]);
     let mut count = 0;
-    let deadline = eval.replay_options.phase_deadline("ultra");
     for _ in 0..2 {
         let base = best.cards.clone();
         let before = best.score;
@@ -519,7 +525,8 @@ fn warm_refine(eval: &Evaluator<'_>, search: &Search<'_>, mut best: Evaluation,
         }
         for index in 0..buckets.iter().map(Vec::len).max().unwrap_or(0) {
             for proposal in buckets.iter().filter_map(|bucket| bucket.get(index)) {
-                if count >= 64 || eval.replay_options.expired(deadline) { return Ok(best); }
+                eval.req.budget.check()?;
+                if count >= 64 { return Ok(best); }
                 if !search.in_bounds(eval, proposal) || !seen.insert(proposal.clone()) { continue; }
                 count += 1;
                 if let Some(value) = eval.evaluate(proposal, metric, search.element(), eval.fixed_exilus)? {
