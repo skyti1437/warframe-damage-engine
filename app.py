@@ -1044,6 +1044,7 @@ optimizer.load_exports = lambda _export_dir: EXPORTS
 # remote clients ever become a real requirement.
 ANALYZE_LOCK = threading.Lock()
 _ANALYSIS_RESULTS: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_PUBLIC_STATICS_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
 # The build page re-solves on every edit. Its requests carry
 # {liveChannel, liveSeq} (one channel per open page and request kind); once a
@@ -3651,6 +3652,8 @@ def _run_analysis(payload, statics, *, progress_token=None, offline=False):
             return None, None
         return selected, _utility_card_at_rank(selected, options["scenario"], selected["rank"])
 
+    request_statics = statics if offline else {**deepcopy(statics), **deepcopy(_PUBLIC_STATICS_CACHE)}
+
     def solve_analysis(**options):
         if benchmark_defense is not None:
             options["benchmark_defense"] = benchmark_defense
@@ -3662,7 +3665,7 @@ def _run_analysis(payload, statics, *, progress_token=None, offline=False):
             engine_request,
             weapon_record=analysis_record if innate_selection is not None or special_override else assembled_record,
             stance=analysis_stance,
-            statics_cache=statics if offline else deepcopy(statics),
+            statics_cache=request_statics,
             progress_hook=_stage_hook,
             **options,
         )
@@ -3687,6 +3690,12 @@ def _run_analysis(payload, statics, *, progress_token=None, offline=False):
             result.setdefault("exilus", None)
         if not offline and not (result.get('searchWork') or {}).get('limited'):
             check_cancelled()
+            for key, entry in request_statics.items():
+                if key != "__dirty__" and key not in statics and isinstance(entry, dict):
+                    _PUBLIC_STATICS_CACHE[key] = deepcopy(entry)
+                    _PUBLIC_STATICS_CACHE.move_to_end(key)
+                    while len(_PUBLIC_STATICS_CACHE) > 32:
+                        _PUBLIC_STATICS_CACHE.popitem(last=False)
             _ANALYSIS_RESULTS[result_key] = deepcopy(result)
             while len(_ANALYSIS_RESULTS) > 32:
                 _ANALYSIS_RESULTS.popitem(last=False)

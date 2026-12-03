@@ -31,8 +31,8 @@ class BudgetExhausted(BaseException):
     """Unwind work even through optional-scoring Exception fallbacks."""
 
 
-PROFILE_LIMITS = {"ultra": (35, 20_000), "fast": (45, 50_000),
-                  "standard": (90, 150_000), "deep": (240, 400_000)}
+PROFILE_LIMITS = {"ultra": (35.0, 80_000), "fast": (60.0, 300_000),
+                  "standard": (120.0, 600_000), "deep": (240.0, 1_200_000)}
 CURRENT_BUDGET = ContextVar("compute_budget", default=None)
 
 
@@ -44,7 +44,7 @@ class ComputeBudget:
             hint = request["_searchBudgetSeconds"]
             if type(hint) not in (float, int) or not 0 < hint < math.inf:
                 raise ValueError("_searchBudgetSeconds must be a finite positive number")
-            seconds = min(seconds, hint)
+            seconds = float(min(seconds, hint))
         self.start = time.monotonic()
         self.seconds = seconds
         self.deadline = self.start + seconds
@@ -157,7 +157,7 @@ def session_request(fn):
                     result = state['partial']()
                     state['limited'] += 1
                 result['searchWork'] = {
-                    'evaluations': budget.evaluations, 'memoHits': state['memoHits'],
+                    'evaluations': state['evaluations'], 'memoHits': state['memoHits'],
                     'limited': state['limited'], 'negative': dict(state.get('negativeWork') or {}),
                     'elapsedSeconds': time.monotonic() - budget.start, 'budgetSeconds': budget.seconds,
                     'status': 'heuristic-budget-limited' if state['limited'] else 'heuristic-best-found',
@@ -175,11 +175,11 @@ def session_request(fn):
 
 
 def heartbeat(count=0):
-    check_cancelled(count)
+    check_cancelled(0)
     state = SESSION.get()
     if state is None:
         return
-    state['evaluations'] = CURRENT_BUDGET.get().evaluations
+    state['evaluations'] += count
     now = time.monotonic()
     if state['hook'] and now - state['lastBeat'] > 1.:
         state['lastBeat'] = now

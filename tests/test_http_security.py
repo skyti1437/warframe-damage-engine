@@ -72,6 +72,7 @@ def isolated_state(monkeypatch):
     monkeypatch.setattr(app, "_FINISHED_PROGRESS", OrderedDict())
     monkeypatch.setattr(app, "_PROGRESS_CREATIONS", deque())
     monkeypatch.setattr(app, "_ANALYSIS_RESULTS", OrderedDict())
+    monkeypatch.setattr(app, "_PUBLIC_STATICS_CACHE", OrderedDict())
 
 
 def test_admission_and_progress_lifecycle(server):
@@ -162,14 +163,14 @@ def test_public_schema_precedes_result_cache_and_optimizer(server, tmp_path, mon
 def test_budget_stops_real_work_and_partial_is_uncached(server, monkeypatch):
     monkeypatch.setenv("WF_SEARCH_NO_DEADLINE", "1")
     with search_session.compute_scope({"profile": "fast", "_searchBudgetSeconds": 90}) as budget:
-        assert budget.seconds == 45
+        assert budget.seconds == 60.0
         budget.quota = 2
-        search_session.heartbeat(1)
+        search_session.check_cancelled(1)
         with search_session.compute_scope({"profile": "deep"}) as same:
             assert same is budget
-            search_session.heartbeat(1)
+            search_session.check_cancelled(1)
             with pytest.raises(search_session.BudgetExhausted):
-                search_session.heartbeat(1)
+                search_session.check_cancelled(1)
         assert budget.evaluations == 2
     with search_session.compute_scope({}, offline_benchmark=True) as offline:
         assert offline.seconds is None
@@ -180,9 +181,9 @@ def test_budget_stops_real_work_and_partial_is_uncached(server, monkeypatch):
         budget.quota = 1
         state = search_session.SESSION.get()
         state["partial"] = lambda: {"searchStatus": {}, "skipped": [], "actual": {"score": 1}}
-        search_session.heartbeat(1)
+        search_session.check_cancelled(1)
         seen.append(budget.evaluations)
-        search_session.heartbeat(1)
+        search_session.check_cancelled(1)
         pytest.fail("work continued beyond quota")
     with patch.object(app.optimizer, "analyze_riven_request", solve):
         for _ in range(2):
@@ -389,7 +390,7 @@ def test_offline_atomic_publication_and_limits(tmp_path, monkeypatch):
 
 
 def consume_one_score(_):
-    search_session.heartbeat(1)
+    search_session.check_cancelled(1)
     return True
 
 
@@ -398,7 +399,7 @@ def test_process_workers_share_real_quota(monkeypatch):
     monkeypatch.delenv("WF_ANALYZER_SERIAL", raising=False)
     with search_session.compute_scope({"profile": "fast"}) as budget:
         budget.quota = 2
-        search_session.heartbeat(1)
+        search_session.check_cancelled(1)
         pool = app.parallel.get_pool()
         futures = [pool.submit(consume_one_score, None) for _ in range(2)]
         successes = 0
@@ -481,7 +482,7 @@ def test_arena_holds_slot_until_worker_finishes(server):
     def prepare(_):
         entered.set()
         release.wait(3)
-        assert search_session.CURRENT_BUDGET.get().seconds == 45
+        assert search_session.CURRENT_BUDGET.get().seconds == 60.0
         raise ValueError("finished fixture")
     jobs = arena.ArenaJobs()
     with patch.object(arena, "JOBS", jobs), patch.object(app, "_arena_context", prepare):

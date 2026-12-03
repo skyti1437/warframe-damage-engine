@@ -858,8 +858,8 @@ def simulate(
     if normalized_hit_location not in {"body", "head"}:
         raise SimulationError("hit_location must be 'body' or 'head'")
 
-    from .search_session import heartbeat
-    heartbeat(1)
+    from .search_session import check_cancelled
+    check_cancelled(1)
     exports = load_exports(export_dir)
     weapon_record = resolve_record(exports["weapons"], weapon, kind="weapon")
     if kitgun_parts:

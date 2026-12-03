@@ -216,8 +216,8 @@ class TraitMatrixTests(unittest.TestCase):
 
 class SearchBudgetTests(unittest.TestCase):
     def test_default_profile_limits(self):
-        for profile, seconds, quota in (("ultra", 35, 20000), ("fast", 45, 50000),
-                                       ("standard", 90, 150000), ("deep", 240, 400000)):
+        for profile, seconds, quota in (("ultra", 35, 80000), ("fast", 60, 300000),
+                                       ("standard", 120, 600000), ("deep", 240, 1200000)):
             with self.subTest(profile=profile), patch.object(search_session.time, "monotonic", return_value=100):
                 budget = search_session.ComputeBudget({"profile": profile})
                 self.assertEqual(budget.deadline, 100 + seconds)

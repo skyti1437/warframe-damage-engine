@@ -320,7 +320,12 @@ def standalone_golden_response(entry):
     if entry["path"] == "/api/simulate":
         return standalone_simulate_response(entry)
     if entry["path"] in {"/api/health", ANALYZE}:
-        expected = dict(expected, engineFingerprint=FINGERPRINT)
+        expected = copy.deepcopy(expected)
+        expected["engineFingerprint"] = FINGERPRINT
+        if entry["path"] == ANALYZE:
+            # 服务端安全预算对省略 _searchBudgetSeconds 的 ultra 请求强制 35s 默认上限。
+            expected["searchStatus"]["work"]["budgetSeconds"] = 35.0
+            expected["searchWork"]["budgetSeconds"] = 35.0
     if entry["id"] != "analyze-burston-riven":
         return standalone_slam_response(entry, expected)
     expected = copy.deepcopy(expected)

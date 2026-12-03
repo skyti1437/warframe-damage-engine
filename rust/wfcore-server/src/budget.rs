@@ -17,8 +17,8 @@ impl ComputeBudget {
     pub fn new(started: Instant, fields: &Map<String, Value>) -> Result<Self, String> {
         let profile = fields.get("profile").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
         let (cap, quota) = match profile.as_str() {
-            "ultra" => (35.0, 20_000), "fast" => (45.0, 50_000),
-            "deep" | "full" => (240.0, 400_000), _ => (90.0, 150_000),
+            "ultra" => (35.0, 80_000), "fast" => (60.0, 300_000),
+            "deep" | "full" => (240.0, 1_200_000), _ => (120.0, 600_000),
         };
         let seconds = match fields.get("_searchBudgetSeconds") {
             None => cap,
@@ -60,8 +60,8 @@ mod tests {
 
     #[test]
     fn caps_shorten_and_share() {
-        for (profile, seconds, quota) in [("ultra", 35., 20_000), ("fast", 45., 50_000),
-            ("standard", 90., 150_000), ("deep", 240., 400_000)] {
+        for (profile, seconds, quota) in [("ultra", 35., 80_000), ("fast", 60., 300_000),
+            ("standard", 120., 600_000), ("deep", 240., 1_200_000)] {
             let mut fields = json!({"profile":profile});
             for hint in [None, Some(999.0_f64), Some(0.25)] {
                 if let Some(hint) = hint { fields["_searchBudgetSeconds"] = json!(hint); }
@@ -75,7 +75,7 @@ mod tests {
                 std::thread::scope(|s| assert_eq!(s.spawn(|| budget.check()).join().unwrap(), Err(EXHAUSTED.into())));
             }
         }
-        let start = Instant::now() - Duration::from_secs(100);
+        let start = Instant::now() - Duration::from_secs(130);
         assert_eq!(ComputeBudget::new(start, &Map::new()).unwrap().check(), Err(EXHAUSTED.into()));
     }
 }

@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from statistics import median
 from typing import Any, Iterable, Iterator, Mapping, Sequence
-from .search_session import SESSION, session_request, memoized_search, heartbeat, phase_deadline, expired
+from .search_session import SESSION, session_request, memoized_search, heartbeat, check_cancelled, phase_deadline, expired
 
 # Scored no-Riven baselines per exact inputs (see analyze_riven_request._reconstruct).
 _BASELINE_EVALUATIONS: OrderedDict = OrderedDict()
@@ -2093,7 +2093,7 @@ def _score(
     projectile_events: Mapping[str, Any] | None = None,
     target_context: Mapping[str, Any] | None = None,
 ) -> float:
-    heartbeat(1)  # One objective score, including each independently scored hardness node.
+    check_cancelled(1)  # One objective score, including each independently scored hardness node.
     if metric in {'shotDamage','perShot','perHit','burstDps','attackDps','sustainedDps',
                   'targetSustainedDps','statusSustainedDps','totalSustainedDps','heavyDamage','heavyAttackDps'}:
         grimoire = _grimoire_metric_values(stats, target_context)
@@ -2703,7 +2703,7 @@ def _evaluate(
     reorder_elements: bool = True,
     required_damage_type: str | None = None,
 ) -> _Evaluation | None:
-    heartbeat()
+    heartbeat(1)
     if len(cards) + (1 if riven else 0) > slot_limit:
         return None
     from . import evaluation_cache
@@ -3212,7 +3212,7 @@ def _optimize(
                             break
                         key, future = in_flight.popleft()
                         layer_scores[key] = future.result()
-                        heartbeat()
+                        heartbeat(1)
                 finally:
                     for _key, future in in_flight:
                         future.cancel()  # a cancelled request's queued jobs never start
@@ -3392,7 +3392,7 @@ def _optimize(
         try:
             for future in futures:
                 outcome = future.result()
-                heartbeat()
+                heartbeat(1)
                 yield outcome
         finally:
             for future in futures:
@@ -3657,7 +3657,7 @@ def _best_fixed(
             try:
                 for index, future in enumerate(futures):
                     score = future.result()
-                    heartbeat()
+                    heartbeat(1)
                     if score is not None and (chosen is None or score > chosen_score):
                         chosen, chosen_score = index, score
             finally:
@@ -3727,7 +3727,7 @@ def _best_fixed_scores(
                 try:
                     for future in row:
                         score = future.result()
-                        heartbeat()
+                        heartbeat(1)
                         if score is not None and (best is None or score > best):
                             best = score
                 except Exception as exc:
