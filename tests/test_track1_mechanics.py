@@ -38,6 +38,16 @@ def cases(bodies):
     return [{"id": key, "body": body} for key, body in bodies.items()]
 
 
+def mechanic_request(weapon, mode, **fields):
+    return {"weapon": weapon, "fireMode": mode, "enemy": TARGET["enemy"], "windowSeconds": 2, **fields}
+
+
+def with_analysis_card(body):
+    crit_damage = 89 if body["weapon"] == ZYMOS else 119
+    return {**body, "profile": "ultra", "maxFill": 1, "disposition": 1,
+            "stats": [matrix_api.stat("0", 149), matrix_api.stat("1", crit_damage)]}
+
+
 class Track1Tests(unittest.TestCase):
     def timelines(self, bodies):
         results = simulate_api.Phase2bSimulateTests.simulate(self, cases(bodies))
@@ -225,6 +235,40 @@ class Track1Tests(unittest.TestCase):
         self.assertLess(scores[1], scores[2])
         self.assertEqual(scores[3:], [scores[0], scores[1]])
 
+    def test_analyze_mechanic_fields_and_cache(self):
+        single = {"battacorCharges": 1}
+        full = {"battacorCharges": 3}
+        manual = {"projectileMode": "manual", "detonateAfterShots": 2, "detonationWaitSeconds": .5}
+        orb = {"projectileMode": "stacked", "orbAbsorbedDamageTypes": {"DT_FIRE": 25, "DT_IMPACT": 10}}
+        bodies = [
+            mechanic_request(BATTACOR, 1, combatState=single),
+            mechanic_request(BATTACOR, 1, combatState=full),
+            mechanic_request(BATTACOR, 1, scenario={"combatState": full}),
+            mechanic_request(ZYMOS, 0, scenario={"combatState": overlap(2)}),
+            mechanic_request(SIMULORS[0], 0, combatState=manual),
+            mechanic_request(MQ, 1, combatState=orb),
+        ]
+        bodies.append(bodies[0])
+        results = matrix_api.Phase3bAnalyzeMatrixTests.requests(self, [
+            matrix_api.case(str(i), matrix_api.ANALYZE, with_analysis_card(body))
+            for i, body in enumerate(bodies)])
+        responses = []
+        for row, body in zip(results, bodies, strict=True):
+            self.assertEqual(row["status"], 200, (row["id"], row["response"].get("error")))
+            response = row["response"]
+            self.assertEqual(response["evaluationScenario"]["combatState"], body.get("scenario", body)["combatState"])
+            responses.append(response)
+        self.assertEqual([r["responseCache"] for r in (responses[0], responses[1], responses[-1])],
+                         ["miss", "miss", "exact-request-hit"])
+        hashes = [r["contextHash"] for r in responses]
+        self.assertNotEqual(hashes[0], hashes[1])
+        self.assertEqual(hashes[1], hashes[2])
+        self.assertEqual(hashes[0], hashes[-1])
+        scores = [r["baseline"]["objectiveScore"] for r in responses]
+        self.assertNotEqual(scores[0], scores[1])
+        self.assertEqual(scores[1], scores[2])
+        self.assertEqual(scores[0], scores[-1])
+
     def test_generated_events_are_bounded_before_expansion(self):
         requests = cases({
             "orbs": target(SIMULORS[0], 0, 2, riven=isolated_riven(S=1e15, R=-95),
@@ -241,16 +285,29 @@ class Track1Tests(unittest.TestCase):
         for state in ({"zymosChildOverlap": "ideal-contact"}, overlap(-1), overlap(6), overlap(True),
                       overlap(1.5), overlap(1, -1), overlap(1, 601), overlap(1, "0.1"),
                       {"zymosChildOverlap": "off", "zymosChildContacts": 1}):
-            bodies.append(target(ZYMOS, 0, 1, scenario={"combatState": state}))
+            bodies.append(mechanic_request(ZYMOS, 0, scenario={"combatState": state}))
         for value in (0, 4, True, "2", 1.5):
-            bodies.append(target(BATTACOR, 1, 1, combatState={"battacorCharges": value}))
+            bodies.append(mechanic_request(BATTACOR, 1, combatState={"battacorCharges": value}))
         for vector in ({}, [], {"DT_FIRE": -1}, {"DT_FIRE": True}, {"unknown": 10}):
-            bodies.append(target(MQ, 1, 1, combatState={"orbAbsorbedDamageTypes": vector}))
+            bodies.append(mechanic_request(MQ, 1, combatState={"orbAbsorbedDamageTypes": vector}))
         for state in ({"projectileMode": "manual"}, {"projectileMode": "manual", "detonateAfterShots": 21},
                       {"projectileMode": "manual", "detonateAfterShots": 1, "detonationWaitSeconds": 601}):
-            bodies.append(target(SIMULORS[0], 0, 1, combatState=state))
-        bodies.append(target(BATTACOR, 1, 1, combatState={"battacorCharges": False}, scenario={"combatState": {}}))
-        requests = cases({str(i): b for i, b in enumerate(bodies)})
-        for invoke in (simulate_api.Phase2bSimulateTests.simulate, build_api.Phase3aBuildTests.build):
-            for row in invoke(self, requests):
-                self.assertEqual(row["status"], 422, (row["id"], row["response"].get("error")))
+            bodies.append(mechanic_request(SIMULORS[0], 0, combatState=state))
+        bodies.extend([
+            mechanic_request(BATTACOR, 1, combatState={"battacorCharges": False}, scenario={"combatState": {}}),
+            mechanic_request(BATTACOR, 0, combatState={"battacorCharges": 2}, scenario={"combatState": {}}),
+            mechanic_request(SIMULORS[0], 0, combatState={"battacorCharges": 2}),
+            mechanic_request(BATTACOR, 1, combatState=overlap(1)),
+            mechanic_request(BATTACOR, 1, combatState={"zymosChildOverlap": "off"}),
+            mechanic_request(MQ, 0, combatState={"orbAbsorbedDamageTypes": {"DT_FIRE": 0}}),
+            mechanic_request(SIMULORS[0], 0, combatState={"orbAbsorbedDamageTypes": {"DT_FIRE": 10}}),
+            mechanic_request(MQ, 1, combatState={"projectileMode": "manual", "detonateAfterShots": 1}),
+            mechanic_request(MQ, 0, combatState={"projectileMode": "isolated"}),
+            mechanic_request(BATTACOR, 1, battacorCharges=2),
+        ])
+        requests = [matrix_api.case(f"{path}-{i}", path, with_analysis_card(body) if path == matrix_api.ANALYZE else body)
+                    for path in (simulate_api.SIMULATE, build_api.BUILD, matrix_api.ANALYZE, matrix_api.MATRIX)
+                    for i, body in enumerate(bodies)]
+        for row in matrix_api.Phase3bAnalyzeMatrixTests.requests(self, requests):
+            self.assertEqual(row["status"], 422, row["id"])
+            self.assertEqual(row["response"]["error"]["code"], "invalid_request", row["id"])

@@ -300,8 +300,7 @@
     [["actual", "objectiveScore"], 18.661998780139307],
     [["actual", "scoringScore"], 18.661998780139307],
     [["skipped", 9], "target: hardness-integrated · Lv90 · ttk 1.402s/4.472s/14.269s · health x0.0666/0.142/0.514"],
-    [["searchWork", "evaluations"], 5200],
-    [["engineFingerprint"], "5d0c8e3a6ad545ca"]
+    [["searchWork", "evaluations"], 5200]
   ],
   "matrix-magistar-slam-bullet": [
     [["build", "mods", 0, "path"], "/Lotus/Upgrades/Mods/Sets/Sacrifice/MeleeSacrificeModA"],

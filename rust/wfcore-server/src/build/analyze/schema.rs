@@ -30,12 +30,6 @@ const ENHANCEMENTS: &[&str] = &["eximus", "archimedea", "empowered", "playerCoun
 const SCENARIO: &[&str] = &["aiming", "incarnonCycle", "heavyAttack", "distance", "nearestEnemyDistance",
     "cloaked", "comboTier", "triggerPolicy", "detonationDelaySeconds", "detonationBatchSize",
     "combatState", "modelSpread", "headshotChance", "perfectReload", "beaconGuided"];
-const COMBAT: &[&str] = &["gaugeChargingHeadshots", "channeling", "overshields", "frameArmor", "sprintMultiplier",
-    "energyPool", "frameShield", "aimGliding", "sliding", "infiniteAmmo", "zymosChildOverlap", "meleeRoute",
-    "meleeStance", "meleeCombo", "meleeTargetDistance", "selfShieldBreakForced", "selfShieldBreakAt",
-    "selfShieldBreakInterval", "selfOverguardBreakAt", "selfOverguardBreakInterval", "selfShieldHitAt",
-    "selfShieldHitInterval", "equipFromPrimaryAt", "equipFromPrimaryInterval", "perfectCharge", "abilityUseAt",
-    "abilityUseInterval", "energySpent", "energySpendPerSecond", "abilityUses"];
 
 fn allowed(parent: &str, key: &str) -> bool {
     let has = |set: &[&str]| set.contains(&key);
@@ -44,7 +38,6 @@ fn allowed(parent: &str, key: &str) -> bool {
         "benchmarkTarget" => key == "path" || has(TARGET) || has(ENHANCEMENTS),
         "scenario" => has(SCENARIO) || has(ENHANCEMENTS) || matches!(key, "armourStrip" | "armorStrip" | "elementalArmourStrip" | "elementalArmorStrip"),
         "enemyEnhancements" | "enhancements" => has(ENHANCEMENTS),
-        "combatState" => has(COMBAT),
         "defenseSnapshot" | "customDefense" => has(&["health", "armour", "armor", "shield", "healthType",
             "armourType", "armorType", "shieldType", "baseLevel", "factionResistance"]),
         "rivenCard" => has(&["rank", "polarity"]),
@@ -59,6 +52,9 @@ fn allowed(parent: &str, key: &str) -> bool {
 }
 
 fn validate(parent: &str, fields: &Map<String, Value>) -> SimResult<()> {
+    if parent == "combatState" {
+        return crate::simulate::request::validate_combat_state(fields);
+    }
     for (key, value) in fields {
         let key = key.as_str();
         if !allowed(parent, key) { return Err(format!("unsupported field {parent}.{key}")); }
@@ -90,8 +86,7 @@ fn validate(parent: &str, fields: &Map<String, Value>) -> SimResult<()> {
             "kitgunParts" | "requiredMods" | "forbiddenMods" => value.as_array().is_some_and(|v| v.iter().all(Value::is_string)),
             "negative" | "excludeFactionMods" | "includeReoptimizedContributions" | "steelPath" | "eximus" | "archimedea" | "empowered" |
             "noOverguard" | "aiming" | "incarnonCycle" | "heavyAttack" | "cloaked" | "modelSpread" |
-            "perfectReload" | "beaconGuided" | "gaugeChargingHeadshots" | "channeling" | "overshields" |
-            "aimGliding" | "sliding" | "infiniteAmmo" | "selfShieldBreakForced" | "perfectCharge" => value.is_boolean(),
+            "perfectReload" | "beaconGuided" => value.is_boolean(),
             "rank" if matches!(parent, "analysis" | "rivenCard") => value.as_u64().is_some_and(|n| n <= 8),
             "slotCount" => value.as_u64().is_some_and(|n| (1..=8).contains(&n)),
             "minFill" | "maxFill" => value.as_u64().is_some_and(|n| n <= 8),
@@ -100,18 +95,60 @@ fn validate(parent: &str, fields: &Map<String, Value>) -> SimResult<()> {
                 value.as_f64().is_some_and(|n| (0.0..=1.0).contains(&n)),
             "windowSeconds" => value.as_f64().is_some_and(|n| (0.1..=600.0).contains(&n)),
             "rank" | "fireMode" | "level" | "baseLevel" | "playerCount" |
-            "magneticStacks" | "comboTier" | "detonationBatchSize" | "abilityUses" => value.is_u64(),
+            "magneticStacks" | "comboTier" | "detonationBatchSize" => value.is_u64(),
             "timelineSeconds" | "triggerRate" => value.is_number() || value.as_str().is_some_and(|s| s.parse::<f64>().is_ok_and(f64::is_finite)),
             "code" => value.is_string() || value.is_number(),
             "weapon" | "weaponType" | "sourceWeapon" | "profile" | "metric" | "enemy" | "path" | "query" |
             "mode" | "label" | "unit" | "polarity" | "stancePath" | "innateElement" | "progenitorElement" |
             "elementTarget" | "hitLocation" | "damageModel" | "healthType" | "armorType" | "armourType" |
-            "shieldType" | "factionResistance" | "triggerPolicy" | "meleeRoute" | "meleeCombo" |
-            "meleeStance" | "zymosChildOverlap" => value.is_string(),
-            "energySpendPerSecond" => value.as_f64().is_some_and(|v| wfcore_lib::periodic::energy_rate(v).is_ok()),
+            "shieldType" | "factionResistance" | "triggerPolicy" | "meleeRoute" | "meleeCombo" => value.is_string(),
             _ => value.is_number(),
         };
         if !valid { return Err(format!("invalid value for {parent}.{key}")); }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn projectile_state_accepts_bounds_in_both_locations() {
+        for state in [
+            json!({"battacorCharges": 1}), json!({"battacorCharges": 3}),
+            json!({"zymosChildOverlap": "off"}),
+            json!({"zymosChildOverlap": "ideal-contact", "zymosChildArrivalSeconds": 0, "zymosChildContacts": 0}),
+            json!({"zymosChildOverlap": "ideal-contact", "zymosChildArrivalSeconds": 600, "zymosChildContacts": 5}),
+            json!({"projectileMode": "manual", "detonateAfterShots": 1, "detonationWaitSeconds": 0}),
+            json!({"projectileMode": "manual", "detonateAfterShots": 20, "detonationWaitSeconds": 600}),
+            json!({"projectileMode": "isolated"}), json!({"projectileMode": "stacked"}),
+            json!({"orbAbsorbedDamageTypes": {"DT_SLASH": 0, "DT_VIRAL": f32::MAX as f64}}),
+        ] {
+            for body in [json!({"combatState": state}), json!({"scenario": {"combatState": state}})] {
+                ReadOptions::parse(body.as_object().unwrap()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn projectile_state_rejects_invalid_values_before_normalization() {
+        for state in [
+            json!({"battacorCharges": true}), json!({"battacorCharges": 1.0}), json!({"battacorCharges": 4}),
+            json!({"zymosChildOverlap": null}), json!({"zymosChildOverlap": "ideal-contact"}),
+            json!({"zymosChildOverlap": "off", "zymosChildContacts": 0}),
+            json!({"zymosChildOverlap": "ideal-contact", "zymosChildArrivalSeconds": -0.1}),
+            json!({"zymosChildOverlap": "ideal-contact", "zymosChildArrivalSeconds": 1, "zymosChildContacts": 6}),
+            json!({"projectileMode": 1}), json!({"projectileMode": "manual", "detonateAfterShots": 0}),
+            json!({"projectileMode": "stacked", "detonationWaitSeconds": 0}),
+            json!({"projectileMode": "manual", "detonateAfterShots": 1, "detonationWaitSeconds": 601}),
+            json!({"orbAbsorbedDamageTypes": []}), json!({"orbAbsorbedDamageTypes": {}}),
+            json!({"orbAbsorbedDamageTypes": {"DT_ANY": 0}}), json!({"orbAbsorbedDamageTypes": {"DT_FIRE": "1"}}),
+            json!({"orbAbsorbedDamageTypes": {"DT_FIRE": 1e39}}),
+        ] {
+            let body = json!({"combatState": state, "scenario": {"combatState": {}}});
+            assert!(ReadOptions::parse(body.as_object().unwrap()).is_err(), "{state}");
+        }
+    }
 }

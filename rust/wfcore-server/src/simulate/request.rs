@@ -214,15 +214,13 @@ fn reconifex_ammo(external: &Value) -> SimResult<ElementalAmmo> {
     Ok(result)
 }
 
-fn validate_projectile_state(state: &Map<String, Value>, weapon: &Value, mode: usize) -> SimResult<()> {
-    let name = text(&weapon["nameEn"]);
+fn validate_projectile_fields(state: &Map<String, Value>) -> SimResult<()> {
     if let Some(n) = state.get("battacorCharges") {
         integer(n, "battacorCharges", 1, 3)?;
-        if name != "Battacor" || mode != 1 { return Err("battacorCharges 需要 Battacor 副射".into()); }
     }
     let overlap = state.get("zymosChildOverlap").map_or("off", text);
     match overlap {
-        "ideal-contact" if name == "Zymos" && mode == 0 => {
+        "ideal-contact" => {
             let arrival = state.get("zymosChildArrivalSeconds").ok_or("ideal-contact 需要 zymosChildArrivalSeconds")?;
             number(arrival, "zymosChildArrivalSeconds", 0.0, 600.0)?;
             if let Some(n) = state.get("zymosChildContacts") { integer(n, "zymosChildContacts", 0, 5)?; }
@@ -231,7 +229,6 @@ fn validate_projectile_state(state: &Map<String, Value>, weapon: &Value, mode: u
         _ => return Err("邪莫斯子孢子接触需要有效的 zymosChildOverlap 策略".into()),
     }
     if let Some(v) = state.get("orbAbsorbedDamageTypes") {
-        if name != "Mutalist Quanta" || mode != 1 { return Err("吸收向量需要 Mutalist Quanta 副射".into()); }
         let vector = object(v, "orbAbsorbedDamageTypes")?;
         if vector.is_empty() { return Err("吸收伤害向量不能为空".into()); }
         check_keys(vector, &["DT_IMPACT", "DT_PUNCTURE", "DT_SLASH", "DT_FIRE", "DT_FREEZE",
@@ -240,18 +237,70 @@ fn validate_projectile_state(state: &Map<String, Value>, weapon: &Value, mode: u
         for amount in vector.values() { number(amount, "orbAbsorbedDamageTypes", 0.0, f32::MAX as f64)?; }
     }
     if state.contains_key("projectileMode") || state.contains_key("detonateAfterShots") || state.contains_key("detonationWaitSeconds") {
-        let simulor = matches!(name, "Simulor" | "Synoid Simulor") && mode == 0;
-        if !(simulor || (name == "Mutalist Quanta" && mode == 1)) {
-            return Err("球体策略需要 Simulor 主射击或 Mutalist Quanta 副射".into());
-        }
         match state.get("projectileMode").map(text) {
-            Some("manual") if simulor => {
+            Some("manual") => {
                 integer(state.get("detonateAfterShots").ok_or("手动引爆需要 detonateAfterShots")?, "detonateAfterShots", 1, 20)?;
                 if let Some(wait) = state.get("detonationWaitSeconds") { number(wait, "detonationWaitSeconds", 0.0, 600.0)?; }
             }
             Some("stacked" | "isolated") if !state.contains_key("detonateAfterShots") && !state.contains_key("detonationWaitSeconds") => {}
             _ => return Err("无效的球体引爆策略".into()),
         }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_combat_state(state: &Map<String, Value>) -> SimResult<()> {
+    validate_projectile_fields(state)?;
+    check_keys(state, &["gaugeChargingHeadshots", "channeling", "overshields", "frameArmor", "sprintMultiplier",
+        "energyPool", "frameShield", "aimGliding", "sliding", "infiniteAmmo", "zymosChildOverlap",
+        "meleeRoute", "meleeStance", "meleeCombo", "meleeTargetDistance", "selfShieldBreakForced",
+        "selfShieldBreakAt", "selfShieldBreakInterval", "selfOverguardBreakAt", "selfOverguardBreakInterval",
+        "selfShieldHitAt", "selfShieldHitInterval", "equipFromPrimaryAt", "equipFromPrimaryInterval",
+        "perfectCharge", "abilityUseAt", "abilityUseInterval", "energySpent", "energySpendPerSecond", "abilityUses",
+        "battacorCharges", "zymosChildArrivalSeconds", "zymosChildContacts", "orbAbsorbedDamageTypes",
+        "projectileMode", "detonateAfterShots", "detonationWaitSeconds"], "combatState")?;
+    for key in ["gaugeChargingHeadshots", "perfectCharge", "channeling", "overshields", "aimGliding", "sliding", "infiniteAmmo", "selfShieldBreakForced"] {
+        boolean(state.get(key), &format!("combatState.{key}"))?;
+    }
+    for key in ["frameArmor", "frameShield", "sprintMultiplier", "energyPool", "energySpent",
+        "selfShieldBreakAt", "selfShieldBreakInterval", "selfOverguardBreakAt", "selfOverguardBreakInterval",
+        "selfShieldHitAt", "selfShieldHitInterval", "equipFromPrimaryAt", "equipFromPrimaryInterval",
+        "abilityUseAt", "abilityUseInterval"] {
+        if let Some(v) = state.get(key) { number(v, &format!("combatState.{key}"), 0.0, f64::MAX)?; }
+    }
+    if let Some(v) = state.get("energySpendPerSecond") {
+        number(v, "energySpendPerSecond", 0.0, wfcore_lib::periodic::MAX_ENERGY_SPEND_PER_SECOND)?;
+    }
+    if let Some(v) = state.get("abilityUses") { integer(v, "combatState.abilityUses", 0, 100000)?; }
+    for key in ["meleeRoute", "meleeStance", "meleeCombo"] {
+        if state.get(key).is_some_and(|v| !v.is_string()) { return Err(format!("{key} 必须为字符串")); }
+    }
+    if let Some(v) = state.get("meleeTargetDistance") { number(v, "meleeTargetDistance", 0.0, f64::MAX)?; }
+    Ok(())
+}
+
+fn validate_weapon_state(state: &Map<String, Value>, weapon: &Value, mode: usize) -> SimResult<()> {
+    let name = text(&weapon["nameEn"]);
+    if state.contains_key("battacorCharges") && (name != "Battacor" || mode != 1) {
+        return Err("battacorCharges 需要 Battacor 副射".into());
+    }
+    if state.contains_key("zymosChildOverlap") && (name != "Zymos" || mode != 0) {
+        return Err("zymosChildOverlap 需要 Zymos 主射击".into());
+    }
+    let mutalist_alt = name == "Mutalist Quanta" && mode == 1;
+    if state.contains_key("orbAbsorbedDamageTypes") && !mutalist_alt {
+        return Err("吸收向量需要 Mutalist Quanta 副射".into());
+    }
+    if let Some(policy) = state.get("projectileMode") {
+        let simulor = matches!(name, "Simulor" | "Synoid Simulor") && mode == 0;
+        if !(simulor || mutalist_alt && policy != "manual") {
+            return Err("球体策略需要 Simulor 主射击，或 Mutalist Quanta 副射的非手动策略".into());
+        }
+    }
+    if let Some(route) = state.get("meleeRoute") {
+        if text(route) == "disc" {
+            if weapon["path"] != ZENISTAR || mode != 0 { return Err("圆盘路线只支持 Zenistar".into()); }
+        } else if !super::melee::ROUTES.contains(&text(route)) { return Err("meleeRoute 无效".into()); }
     }
     Ok(())
 }
@@ -352,37 +401,8 @@ impl<'a> Request<'a> {
         // Validate both spellings before the nested scenario takes precedence.
         for value in body.get("combatState").into_iter().chain(nested.and_then(|s| s.get("combatState"))) {
             let state = object(value, "combatState")?;
-            validate_projectile_state(state, weapon, mode)?;
-            check_keys(state, &["gaugeChargingHeadshots", "channeling", "overshields", "frameArmor", "sprintMultiplier",
-                "energyPool", "frameShield", "aimGliding", "sliding", "infiniteAmmo", "zymosChildOverlap",
-                "meleeRoute", "meleeStance", "meleeCombo", "meleeTargetDistance", "selfShieldBreakForced",
-                "selfShieldBreakAt", "selfShieldBreakInterval", "selfOverguardBreakAt", "selfOverguardBreakInterval",
-                "selfShieldHitAt", "selfShieldHitInterval", "equipFromPrimaryAt", "equipFromPrimaryInterval",
-                "perfectCharge", "abilityUseAt", "abilityUseInterval", "energySpent", "energySpendPerSecond", "abilityUses",
-                "battacorCharges", "zymosChildArrivalSeconds", "zymosChildContacts", "orbAbsorbedDamageTypes",
-                "projectileMode", "detonateAfterShots", "detonationWaitSeconds"], "combatState")?;
-            for key in ["perfectCharge", "channeling", "overshields", "aimGliding", "sliding", "infiniteAmmo", "selfShieldBreakForced"] {
-                boolean(state.get(key), &format!("combatState.{key}"))?;
-            }
-            for key in ["frameArmor", "frameShield", "sprintMultiplier", "energyPool", "energySpent",
-                "selfShieldBreakAt", "selfShieldBreakInterval", "selfOverguardBreakAt", "selfOverguardBreakInterval",
-                "selfShieldHitAt", "selfShieldHitInterval", "equipFromPrimaryAt", "equipFromPrimaryInterval",
-                "abilityUseAt", "abilityUseInterval"] {
-                if let Some(v) = state.get(key) { number(v, &format!("combatState.{key}"), 0.0, f64::MAX)?; }
-            }
-            if let Some(v) = state.get("energySpendPerSecond") {
-                number(v, "energySpendPerSecond", 0.0, wfcore_lib::periodic::MAX_ENERGY_SPEND_PER_SECOND)?;
-            }
-            if let Some(v) = state.get("abilityUses") { integer(v, "combatState.abilityUses", 0, 100000)?; }
-            if let Some(route) = state.get("meleeRoute") {
-                if text(route) == "disc" {
-                    if weapon["path"] != ZENISTAR || mode != 0 { return Err("圆盘路线只支持 Zenistar".into()); }
-                } else if !super::melee::ROUTES.contains(&text(route)) { return Err("meleeRoute 无效".into()); }
-            }
-            for key in ["meleeStance", "meleeCombo"] {
-                if state.get(key).is_some_and(|v| !v.is_string()) { return Err(format!("{key} 必须为字符串")); }
-            }
-            if let Some(v) = state.get("meleeTargetDistance") { number(v, "meleeTargetDistance", 0.0, f64::MAX)?; }
+            validate_combat_state(state)?;
+            validate_weapon_state(state, weapon, mode)?;
         }
         let gauge_heads = boolean(state.and_then(|v| v.get("gaugeChargingHeadshots")), "combatState.gaugeChargingHeadshots")?;
         optional_distance("detonationDelaySeconds")?;

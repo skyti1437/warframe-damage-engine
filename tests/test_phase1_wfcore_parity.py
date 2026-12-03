@@ -70,7 +70,7 @@ def using_core(core, *, manual_replays=None):
         module_key = "wfarsenal.wfcore"
         stack.callback(sys.modules.__setitem__, module_key, sys.modules[module_key])
         sys.modules[module_key] = core
-        stack.enter_context(patch.dict(os.environ, {"WF_ANALYZER_SERIAL": "1"}))
+        stack.enter_context(patch.dict(os.environ, {"WF_ANALYZER_SERIAL": "1", "WF_SEARCH_NO_DEADLINE": "1"}))
         for module in (wfarsenal, native_replay, mods_native, status_native):
             stack.enter_context(patch.object(module, "wfcore", core))
         for module in (native_replay, mods_native, status_native):
@@ -93,9 +93,9 @@ def using_core(core, *, manual_replays=None):
                 stack.enter_context(patch.object(module, name, empty))
         stack.enter_context(patch.object(evaluation_cache, "_bytes", 0))
         stack.enter_context(patch.object(evaluation_cache, "ENABLED", True))
-        stack.enter_context(patch.object(search_session, "UNBOUNDED", True))
+        stack.enter_context(search_session.compute_scope({}, offline_benchmark=True))
         stack.enter_context(patch.object(native_replay, "HEALTH_BATCH", True))
-        stack.enter_context(patch.object(app.ANALYSIS_STATICS_PERSISTENCE, "enabled", False))
+        stack.enter_context(app._disable_analysis_statics_persistence())
         stack.enter_context(patch.object(app, "_refresh_analysis_statics_cache_if_newer", lambda: None))
         if manual_replays is not None:
             original = combat_replay.replay
