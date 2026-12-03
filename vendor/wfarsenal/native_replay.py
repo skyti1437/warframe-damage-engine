@@ -15,6 +15,8 @@ from __future__ import annotations
 import os
 from copy import copy
 
+from .search_session import check_cancelled
+
 try:  # The library is optional: tools/build_native.py builds it.
     from . import wfcore  # type: ignore
 except ImportError:  # pragma: no cover - depends on the build
@@ -222,6 +224,7 @@ class _Helper:
         return result
 
     def attack_data(self, st, aim):
+        check_cancelled()
         from .damage import damage_against_cached_armour, expected_status_damage, faction_bracket
         locations, bare_def, target, forced_procs, probes = (
             self.locations, self.bare_def, self.target, self.forced_procs, self.probes)
@@ -308,6 +311,7 @@ class _Helper:
 
     def packet(self, st, aim, puncture, cold, shiver, frozen):
         """packet()'s crit-view branch (no Enervate), from the reference."""
+        check_cancelled()
         crit_views = self.crit_views
         vector, procs, rows, non = {}, {}, {}, {}
         seed_sums, non_sums = {}, {}
@@ -520,6 +524,9 @@ def trajectory(
         DEFAULT_SHIELD_BYPASS_DAMAGE_TYPES,
         direct_fire_ledger,
     )
+    from .combat_replay import _periodic_sources
+    check_cancelled()
+    _periodic_sources(combat or {}, trigger_sources, window_seconds, time_step, collect_timeline)
     combat = combat or {}
     if health_targets is not None and combat.get('physicalProjectileLanes') and '_laneStratum' not in combat:
         if abs(stats.multishot-round(stats.multishot))>1e-9 or combat.get('fractionalProjectileLanes'):
@@ -672,6 +679,7 @@ def trajectory(
                     pools[2] *= 1.0 - execute
                 targets.append((pools, sum(pools)))
             rows = wfcore.trajectory_health_batch(config, helper, targets)
+            check_cancelled()
             STATS["native"] += len(rows)
             HEALTH_BATCH_STATS["batches"] += 1
             HEALTH_BATCH_STATS["runs"] += len(rows)
@@ -679,6 +687,7 @@ def trajectory(
                          unsupported=[*unsupported, *(['talons-single-throw-deployment-overflow-unmodeled'] * overflows)],
                          limitations=[]) for kpm, dps, damage, overflows in rows]
         core = wfcore.trajectory(config, helper)
+        check_cancelled()
     except wfcore.NativeUnsupported:
         STATS["fallback"] += 1
         return None

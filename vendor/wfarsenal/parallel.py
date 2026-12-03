@@ -27,7 +27,7 @@ import heapq
 import itertools
 import os
 import threading
-from concurrent.futures import Future, ProcessPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -292,6 +292,66 @@ class _PoolFacade:
         return SCHEDULER.submit(fn, arg)
 
 
+def _budget_worker_init(shared, deadline, quota, slot_counter, pin, low_priority):
+    from .search_session import ComputeBudget, CURRENT_BUDGET
+    _worker_init(slot_counter, pin, low_priority)
+    budget = ComputeBudget({})
+    budget.shared, budget.deadline, budget.quota = shared, deadline, quota
+    CURRENT_BUDGET.set(budget)
+
+
+class _BudgetFuture:
+    def __init__(self, future):
+        self.future = future
+
+    def cancel(self):
+        return self.future.cancel()
+
+    def result(self, timeout=None):
+        from .search_session import check_cancelled
+        import time
+        end = time.monotonic() + timeout if timeout is not None else float("inf")
+        while not self.future.done():
+            check_cancelled()
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError()
+            wait([self.future], timeout=min(.05, remaining))
+        return self.future.result()
+
+
+class BudgetWorkerPool:
+    """A bounded request-owned pool. Shutdown cancels queued and running work."""
+
+    def __init__(self, budget):
+        import multiprocessing
+        workers = max(1, min(SCHEDULER.workers, logical_core_count()))
+        ctx = multiprocessing.get_context("spawn")
+        budget.shared = ctx.Array("q", [budget.evaluations, 0])
+        self.slots = threading.BoundedSemaphore(2 * workers)
+        self.executor = ProcessPoolExecutor(
+            max_workers=workers, mp_context=ctx, initializer=_budget_worker_init,
+            initargs=(budget.shared, budget.deadline, budget.quota, ctx.Value("i", 0),
+                      workers <= _physical_core_count(), SCHEDULER.low_priority),
+        )
+
+    def submit(self, fn, arg):
+        from .search_session import check_cancelled
+        check_cancelled()
+        while not self.slots.acquire(timeout=.05):
+            check_cancelled()
+        try:
+            future = self.executor.submit(fn, arg)
+        except BaseException:
+            self.slots.release()
+            raise
+        future.add_done_callback(lambda _: self.slots.release())
+        return _BudgetFuture(future)
+
+    def close(self):
+        self.executor.shutdown(wait=True, cancel_futures=True)
+
+
 def worker_count() -> int:
     """Number of parallel evaluation workers (1 = serial)."""
     return 1 if SCHEDULER.serial() else SCHEDULER.workers
@@ -299,7 +359,11 @@ def worker_count() -> int:
 
 def get_pool(context: dict[str, Any] | None = None) -> _PoolFacade | None:
     """The shared scheduler, or None when the engine runs serially."""
-    return None if SCHEDULER.serial() else _PoolFacade()
+    from .search_session import CURRENT_BUDGET
+    if SCHEDULER.serial():
+        return None
+    budget = CURRENT_BUDGET.get()
+    return budget.worker_pool() if budget is not None and budget.seconds is not None else _PoolFacade()
 
 
 def configure(workers: int | None = None, low_priority: bool | None = None) -> None:

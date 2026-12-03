@@ -133,12 +133,45 @@ class Phase2bSimulateTests(unittest.TestCase):
                 results.append({"id": case["id"], "status": status, "response": response})
         return results
 
+    def assert_public_response(self, response):
+        import app
+        self.assertNotIn("exportDir", response)
+        # JSON serialization doubles Windows separators. Inspect the decoded
+        # strings, including paths nested inside diagnostics or metadata.
+        def inspect(value):
+            if isinstance(value, str):
+                normalized = value.replace(chr(92), "/")
+                for root in (app.ROOT, app.DATASET_ROOT, app.EXPORT_DIR):
+                    self.assertNotIn(root.as_posix(), normalized)
+                self.assertNotRegex(normalized, r"(?:^|[\s=])[A-Za-z]:/")
+            elif isinstance(value, dict):
+                self.assertNotIn("exportDir", value)
+                for child in value.values():
+                    inspect(child)
+            elif isinstance(value, list):
+                for child in value:
+                    inspect(child)
+        inspect(response)
+
     def assert_same(self, expected, actual):
-        # 黄金和实时响应只剥离与数据目录位置绑定的字段。
+        self.assert_public_response(actual)
+        # Historical golden receipts can still include the former export root.
         expected = {key: value for key, value in expected.items() if key != "exportDir"}
-        actual = {key: value for key, value in actual.items() if key != "exportDir"}
         mismatches = list(islice(differences(expected, actual), 12))
         self.assertFalse(mismatches, "\n".join(mismatches))
+
+    def test_python_raw_simulate_responses(self):
+        import app
+        from tests.test_http_security import request, transport
+        cases = json.loads(GOLDEN.read_text(encoding="utf-8"))["cases"]
+        with transport(app.PortableHandler) as server:
+            for case in cases:
+                if case["id"] in GOLDEN_IDS:
+                    with self.subTest(case=case["id"]):
+                        status, response = request(server, SIMULATE, case["body"])
+                        self.assertEqual(status, 200, response.get("error"))
+                        self.assertEqual(response["buildLabel"], app.CATALOG["buildLabel"])
+                        self.assert_public_response(response)
 
     def test_incarnon_charge_stops_on_the_killing_pellet(self):
         body = {
@@ -749,6 +782,7 @@ class Phase2bSimulateTests(unittest.TestCase):
             with self.subTest(case=case["id"]):
                 self.assertEqual(row["status"], 200, row["response"].get("error"))
                 expected = json.loads(json.dumps(app.simulate_manual_payload(case["body"]), allow_nan=False))
+                self.assert_public_response(expected)
                 expected = standalone_slam_response(case, standalone_status_limitations(expected))
                 self.assert_same(glaive_component_response(case["id"], expected), row["response"])
 

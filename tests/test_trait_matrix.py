@@ -58,6 +58,7 @@ class TraitMatrixTests(unittest.TestCase):
         def capture(payload, **kwargs):
             self.assertNotIn("_searchBudgetSeconds", payload)
             self.assertIsNone(search_session.SESSION.get())
+            self.assertIsNotNone(search_session.CURRENT_BUDGET.get())
             result, context = build(payload, **kwargs)
             contexts.append(context)
             return result, context
@@ -78,7 +79,7 @@ class TraitMatrixTests(unittest.TestCase):
                 "enemyEnhancements": {"noOverguard": False, "shieldOverride": 3600},
             },
             "profile": "fast", "autoIncarnon": False, "arcanes": [], "autoExilus": False,
-            "_searchBudgetSeconds": 0.00001,
+            "requiredMods": ["/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod"], "maxFill": 2,
         }
         result, window = self.solve(request)
         self.assertEqual(result["fireMode"], 1)
@@ -168,7 +169,7 @@ class TraitMatrixTests(unittest.TestCase):
         solve.assert_called_once_with({"weapon": MAGISTAR, "roll": "3+1-"})
         handler._send_json.assert_called_once_with(200, {"matrix": {}}, cache="no-store")
 
-    def test_analyze_without_budget(self):
+    def test_analyze_with_default_budget(self):
         cases = (
             (BURSTON, 1, {"incarnonCycle": True}),
             (MAGISTAR, 0, {"heavyAttack": True, "combatState": {"meleeRoute": "combo"}}),
@@ -194,8 +195,8 @@ class TraitMatrixTests(unittest.TestCase):
                             "headshotChance": 0.5, "enemyEnhancements": {"noOverguard": False, "shieldOverride": 3600},
                         },
                     })
-                    self.assertEqual(result["searchWork"]["limited"], 0)
-                    self.assertIsNone(result["searchWork"]["budgetSeconds"])
+                    self.assertIsInstance(result["searchWork"]["limited"], int)
+                    self.assertEqual(result["searchWork"]["budgetSeconds"], 35)
                     self.assertGreater(result["searchWork"]["evaluations"], 0)
                     self.assertEqual(result["evaluationTarget"]["enemyEnhancements"]["shieldOverride"], 3600)
                     self.assertGreater(result["scoringValues"]["baseline"], 0)
@@ -214,20 +215,16 @@ class TraitMatrixTests(unittest.TestCase):
 
 
 class SearchBudgetTests(unittest.TestCase):
-    def test_default_search_has_no_wall_clock_limit(self):
-        @search_session.session_request
-        def solve(_exports, request):
-            with patch.object(search_session.time, "monotonic", return_value=1e6):
-                for allowance in (None, 0.001):
-                    self.assertEqual(search_session.phase_deadline(allowance), math.inf)
-                    self.assertFalse(search_session.expired(search_session.phase_deadline(allowance)))
-            return {"searchStatus": {}, "skipped": []}
-
-        with patch.object(search_session.time, "monotonic", return_value=0), patch.object(search_session, "UNBOUNDED", False):
-            result = solve(None, {"profile": "ultra"})
-        self.assertEqual(result["searchWork"]["limited"], 0)
-        self.assertIsNone(result["searchWork"]["budgetSeconds"])
-        json.dumps(result, allow_nan=False)
+    def test_default_profile_limits(self):
+        for profile, seconds, quota in (("ultra", 35, 20000), ("fast", 45, 50000),
+                                       ("standard", 90, 150000), ("deep", 240, 400000)):
+            with self.subTest(profile=profile), patch.object(search_session.time, "monotonic", return_value=100):
+                budget = search_session.ComputeBudget({"profile": profile})
+                self.assertEqual(budget.deadline, 100 + seconds)
+                self.assertEqual(budget.quota, quota)
+                with patch.object(search_session.time, "monotonic", return_value=100 + seconds):
+                    with self.assertRaises(search_session.BudgetExhausted):
+                        budget.check()
 
     def test_explicit_budget_limits_the_search(self):
         @search_session.session_request
@@ -237,7 +234,7 @@ class SearchBudgetTests(unittest.TestCase):
                 self.assertTrue(search_session.expired(search_session.phase_deadline()))
             return {"searchStatus": {}, "skipped": []}
 
-        with patch.object(search_session.time, "monotonic", return_value=0), patch.object(search_session, "UNBOUNDED", False):
+        with patch.object(search_session.time, "monotonic", return_value=0):
             result = solve(None, {"_searchBudgetSeconds": 0.25})
         self.assertEqual(result["searchWork"]["limited"], 1)
         self.assertEqual(result["searchWork"]["budgetSeconds"], 0.25)

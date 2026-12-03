@@ -1,6 +1,7 @@
 """Independent, bounded spatial arena. No optimizer calls or baked-score writes."""
 
 from __future__ import annotations
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import lru_cache
 import gzip
@@ -12,6 +13,7 @@ import threading
 import time
 import uuid
 from . import parallel
+from .search_session import BudgetExhausted, SearchCancelled, activate_budget, check_cancelled
 from .arena_scene import load_scene, distance, Edge, ROOT
 from .arena_combat import ArenaCombat, UnsupportedArenaCombat
 
@@ -3727,6 +3729,7 @@ class World:
         last_progress = started
         while not reason:
             steps += 1
+            check_cancelled(1)
             if self.cancelled():
                 status = "cancelled"
                 reason = "已取消"
@@ -3919,7 +3922,7 @@ class ArenaJobs:
         self.jobs = {}
         self.active = None
 
-    def start(self, prepare):
+    def start(self, prepare, *, budget=None, on_finish=None):
         with self.lock:
             if self.active and self.jobs[self.active]["status"] in (
                 "queued",
@@ -3939,9 +3942,14 @@ class ArenaJobs:
             self.jobs[id] = entry
             self.active = id
 
+        def cancelled():
+            check_cancelled()
+            return entry["cancel"].is_set()
+
         def run():
+            scope = activate_budget(budget) if budget is not None else nullcontext()
             try:
-                with parallel.SCHEDULER.external_slot(entry["cancel"].is_set):
+                with scope, parallel.SCHEDULER.external_slot(cancelled):
                     if entry["cancel"].is_set():
                         raise InterruptedError("已取消")
                     with self.lock:
@@ -3971,6 +3979,9 @@ class ArenaJobs:
                             ),
                             result=result,
                         )
+            except (BudgetExhausted, SearchCancelled) as exc:
+                with self.lock:
+                    entry.update(status="cancelled", message=str(exc))
             except InterruptedError:
                 with self.lock:
                     entry.update(status="cancelled", message="已取消")
@@ -3978,7 +3989,16 @@ class ArenaJobs:
                 with self.lock:
                     entry.update(status="failed", message=str(exc))
 
-        threading.Thread(target=run, name="arena-world", daemon=True).start()
+            finally:
+                if on_finish is not None:
+                    on_finish()
+
+        try:
+            threading.Thread(target=run, name="arena-world", daemon=True).start()
+        except BaseException:
+            with self.lock:
+                entry.update(status="failed", message="could not start arena worker")
+            raise
         return dict(id=id, status="queued")
 
     def get(self, id):

@@ -251,6 +251,8 @@ def windows(stats, contexts):
             forced_procs=context.get('forcedProcs'), collect_timeline=False, score_only=True)
         if not native_replay.supported(stats, options):
             return None
+        from .search_session import heartbeat
+        heartbeat(len(pending))
         results = native_replay.trajectory(stats, target,
             health_targets=[row[3].get('enemy_enhancements') for row in pending], **options)
         if results is None:

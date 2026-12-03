@@ -586,6 +586,8 @@ class Scenario:
         for key,value in self.combat_state.items():
             if key in numeric:
                 state[key] = _require_nonnegative_finite('combatState.'+key,value)
+                if key == 'energySpendPerSecond' and state[key] > MAX_ENERGY_SPEND_PER_SECOND:
+                    raise ValueError('energySpendPerSecond must not exceed 1000')
             elif key in binary:
                 if not isinstance(value,bool):
                     raise TypeError('combatState.'+key+' must be a boolean')
@@ -1136,11 +1138,17 @@ def _require_int(name: str, value: Any, *, maximum: int | None = None) -> int:
     return value
 
 
+MAX_ENERGY_SPEND_PER_SECOND = 1000.0
+
+
 def _require_nonnegative_finite(name: str, value: Any) -> float:
     """Validate a numeric distance/quantity without accepting booleans or NaN."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"{name} must be a finite non-negative number, got {value!r}")
-    converted = float(value)
+    try:
+        converted = float(value)
+    except OverflowError:
+        raise ValueError(f"{name} exceeds the finite range") from None
     if not math.isfinite(converted) or converted < 0.0:
         raise ValueError(f"{name} must be a finite non-negative number, got {value!r}")
     return converted
