@@ -18,13 +18,14 @@ import zipfile
 from tests.test_phase2a_server import BUILD, FINGERPRINT, GOLDEN, HOST, ROOT, SERVER, free_port, ready_server
 from tests.test_phase3b_analyze_matrix import standalone_golden_response
 from tools import build_rust_workspace
-from tools.package_rust_bundle import LEGACY_FINGERPRINT, PLATFORMS, native_platform, verify_bundle, write_bundle
+from tools.package_rust_bundle import (
+    FROZEN_DATA_BUNDLE, LEGACY_FINGERPRINT, PLATFORMS, native_platform, verify_bundle, write_bundle,
+)
 from tools.summarize_rust_release import assemble_release
 from tools.phase0_benchmark_and_record import differences, request_json, stable_response
 
 
 PACKAGER = ROOT / "tools/package_rust_bundle.py"
-LEGACY_BUNDLE = ROOT / "downloads/portable-runtime-mac-arm64.zip"
 INCARNON_DEFAULTS = f"data/export/{BUILD}/incarnon_defaults.json"
 COMMON_PAYLOAD = {"LICENSE", "THIRD_PARTY_NOTICES.md", INCARNON_DEFAULTS}
 LEGACY_PLATFORMS = ("darwin-arm64", "linux-x86_64", "linux-arm64")
@@ -222,11 +223,9 @@ class Phase4aPackagingTests(unittest.TestCase):
         cls.payload = COMMON_PAYLOAD | {cls.binary_name}
         cls.zip_names = sorted(cls.payload | {"manifest.json"})
         package(cls.binary, cls.bundle, "--metadata-out", str(cls.metadata), "--verify")
-        with zipfile.ZipFile(LEGACY_BUNDLE) as archive:
-            cls.legacy = json.loads(archive.read("manifest.json"))
-        cls.upstream = sorted(set(cls.legacy["upstreamFiles"]) - {
-            "data/arena/score-identity-baseline.json.gz", "data/sources/wiki/stance_data_2026-08-23.lua",
-        })
+        with zipfile.ZipFile(FROZEN_DATA_BUNDLE) as archive:
+            cls.reference = json.loads(archive.read("manifest.json"))
+        cls.upstream = cls.reference["upstreamFiles"]
 
     def test_deterministic_zip_and_metadata(self):
         second = self.bundle.parent / "repeat" / self.bundle.name
@@ -242,7 +241,7 @@ class Phase4aPackagingTests(unittest.TestCase):
             "upstream": "d62e4ae56387e241d512dcf9176f3bfd3d426de7",
         }
         metadata = json.loads(self.metadata.read_bytes())
-        self.assertEqual(self.legacy["fingerprint"], LEGACY_FINGERPRINT)
+        self.assertEqual(self.reference["runtime"], "rust-standalone")
         self.assertEqual(metadata, dict(identity, name=self.bundle.name, sha256=digest, size=size))
         with zipfile.ZipFile(self.bundle) as archive:
             self.assertEqual(archive.namelist(), self.zip_names)
@@ -267,8 +266,8 @@ class Phase4aPackagingTests(unittest.TestCase):
                     source = self.binary if name == self.binary_name else ROOT / name
                     self.assertEqual(sha256_file(source), manifest["files"][name], name)
             for name in [*self.upstream, INCARNON_DEFAULTS]:
-                self.assertEqual(sha256_file(ROOT / name), self.legacy["files"][name], name)
-                self.assertEqual(manifest["files"][name], self.legacy["files"][name], name)
+                self.assertEqual(sha256_file(ROOT / name), self.reference["files"][name], name)
+                self.assertEqual(manifest["files"][name], self.reference["files"][name], name)
         print(f"{self.bundle.name} {size} bytes，SHA-256 {digest}", flush=True)
 
     def install(self, directory):

@@ -13,6 +13,7 @@ name: Build Rust standalone bundles
       - 'LICENSE'
       - 'tools/build_rust_workspace.py'
       - 'tools/package_rust_bundle.py'
+      - 'downloads/portable-rust-darwin-arm64.zip'
       - 'tools/summarize_rust_release.py'
       - 'tests/test_phase4a_packaging.py'
       - 'tests/test_phase2a_server.py'
@@ -88,17 +89,17 @@ jobs:
           import zipfile
           from urllib.parse import quote
           from tools.package_rust_bundle import (
-              INCARNON_DEFAULTS, LEGACY_BUNDLE, ROOT, UPSTREAM,
+              FROZEN_DATA_BUNDLE, INCARNON_DEFAULTS, ROOT, UPSTREAM,
               file_sha256, frozen_data_hashes, require_sha256,
           )
 
           base = f"https://raw.githubusercontent.com/superexboom/warframe-weapon-loadout-build/{UPSTREAM}"
-          with zipfile.ZipFile(LEGACY_BUNDLE) as legacy:
+          with zipfile.ZipFile(FROZEN_DATA_BUNDLE) as reference:
               for name, expected in frozen_data_hashes().items():
                   destination = ROOT / name
                   destination.parent.mkdir(parents=True, exist_ok=True)
                   if name == INCARNON_DEFAULTS:
-                      destination.write_bytes(legacy.read(name))
+                      destination.write_bytes(reference.read(name))
                   else:
                       subprocess.run([
                           "curl", "--fail", "--location", "--silent", "--show-error", "--retry", "3",

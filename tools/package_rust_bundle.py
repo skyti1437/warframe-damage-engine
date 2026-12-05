@@ -23,7 +23,7 @@ RUNTIME_DIGEST = "9bc35f7acbe6f2d9"
 FINGERPRINT = RUNTIME_DIGEST
 DATA_VERSION = "2026.08.13.13.24"
 UPSTREAM = "d62e4ae56387e241d512dcf9176f3bfd3d426de7"
-LEGACY_BUNDLE = ROOT / "downloads" / "portable-runtime-mac-arm64.zip"
+FROZEN_DATA_BUNDLE = ROOT / "downloads" / "portable-rust-darwin-arm64.zip"
 INCARNON_DEFAULTS = f"data/export/{DATA_VERSION}/incarnon_defaults.json"
 MANIFEST = "manifest.json"
 ZIP_TIMESTAMP = (2026, 8, 13, 0, 0, 0)
@@ -53,21 +53,24 @@ def safe_relative(name):
 
 
 def frozen_data_hashes():
-    """从已发布 ZIP 取出 42 个上游输入及随包的灵化默认路线摘要。"""
-    with zipfile.ZipFile(LEGACY_BUNDLE) as archive:
-        legacy = json.loads(archive.read(MANIFEST))
-    identity = (legacy["upstream"], legacy["dataVersion"], legacy["fingerprint"])
-    if identity != (UPSTREAM, DATA_VERSION, LEGACY_FINGERPRINT):
-        raise ValueError("旧运行包的冻结身份不符")
+    """从现行 Rust 运行包读取冻结数据摘要，供各平台复用。"""
+    with zipfile.ZipFile(FROZEN_DATA_BUNDLE) as archive:
+        reference = json.loads(archive.read(MANIFEST))
+    identity = (reference["runtime"], reference["upstream"], reference["dataVersion"])
+    if identity != (RUNTIME, UPSTREAM, DATA_VERSION):
+        raise ValueError("Rust 参考包的冻结数据来源不符")
 
-    names = legacy["upstreamFiles"]
-    if len(names) != 44 or len(set(names)) != 44 or not EXCLUDED_UPSTREAM <= set(names):
-        raise ValueError("旧运行包的上游清单不符")
+    names = reference["upstreamFiles"]
+    upstream_files = set(names)
+    if (len(names) != 42 or len(upstream_files) != 42
+            or EXCLUDED_UPSTREAM.intersection(upstream_files)
+            or INCARNON_DEFAULTS in upstream_files):
+        raise ValueError("Rust 参考包的上游清单不符")
 
     hashes = {}
-    for name in sorted((set(names) - EXCLUDED_UPSTREAM) | {INCARNON_DEFAULTS}):
+    for name in sorted(upstream_files | {INCARNON_DEFAULTS}):
         safe_relative(name)
-        digest = legacy["files"][name]
+        digest = reference["files"][name]
         if not name.startswith("data/") or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ValueError(f"无效的冻结数据条目：{name!r}")
         hashes[name] = digest
