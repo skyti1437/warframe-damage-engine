@@ -1118,4 +1118,74 @@ mod tests {
         );
     }
 
+    #[test]
+    fn progenitor_coalescing_and_longbow_sharpshot_dot_exclusion() {
+        let state = state();
+        let enemy = "/Lotus/Types/Enemies/Orokin/OrokinHeavyFemaleAvatar";
+        let run = |body: Value| -> Value {
+            let wire = state.simulate_batch(json!([{"id": 1, "body": body}])).unwrap();
+            let rows: Value = serde_json::from_slice(&wire).unwrap();
+            assert_eq!(rows[0]["status"], 200, "{}", rows[0]["response"]);
+            rows[0]["response"].clone()
+        };
+        // 1. Tenet Glaxion (native Cold) + Cold progenitor + Heat mod must coalesce completely into Blast
+        //    with zero uncombined Cold and zero false Primary Frostbite procs.
+        let glaxion = run(json!({
+            "weapon": "/Lotus/Weapons/Corpus/BoardExec/Primary/CrpBEGlaxion/CrpBEGlaxion",
+            "enemy": enemy, "level": 9999, "steelPath": true, "windowSeconds": 10,
+            "innateElement": "DT_FREEZE", "innateElementValue": 0.6,
+            "mods": [{"path": "/Lotus/Upgrades/Mods/Rifle/WeaponFireDamageMod", "rank": 5}],
+            "arcanes": [{"path": "/Lotus/Upgrades/CosmeticEnhancers/Offensive/PrimaryCritDmgAndMultishotOnColdProc", "rank": 5}],
+            "scenario": {"aiming": true, "distance": 10}
+        }));
+        let glaxion_types = glaxion["moddedStats"]["damage_types"].as_object().unwrap();
+        assert!(glaxion_types.get("DT_EXPLOSION").and_then(Value::as_f64).unwrap_or(0.0) > 0.0);
+        assert_eq!(glaxion_types.get("DT_FREEZE").and_then(Value::as_f64).unwrap_or(0.0), 0.0);
+        assert_eq!(glaxion["benchmarkTimeline"]["procCounts"]["DT_FREEZE"].as_f64().unwrap_or(0.0), 0.0);
+
+        // 2. Kuva Nukor (innate Radiation compound) + Heat progenitor + Cold mod must form Radiation + Blast
+        //    rather than absorbing progenitor Heat into innate Radiation.
+        let nukor = run(json!({
+            "weapon": "/Lotus/Weapons/Grineer/KuvaLich/Secondaries/Nukor/KuvaNukor",
+            "enemy": enemy, "level": 9999, "steelPath": true, "windowSeconds": 5,
+            "innateElement": "DT_FIRE", "innateElementValue": 0.6,
+            "mods": [{"path": "/Lotus/Upgrades/Mods/Pistol/WeaponFreezeDamageMod", "rank": 5}],
+            "scenario": {"aiming": true, "distance": 10}
+        }));
+        let nukor_types = nukor["moddedStats"]["damage_types"].as_object().unwrap();
+        assert!(nukor_types.get("DT_RADIATION").and_then(Value::as_f64).unwrap_or(0.0) > 0.0);
+        assert!(nukor_types.get("DT_EXPLOSION").and_then(Value::as_f64).unwrap_or(0.0) > 0.0);
+        assert_eq!(nukor_types.get("DT_FREEZE").and_then(Value::as_f64).unwrap_or(0.0), 0.0);
+        assert_eq!(nukor_types.get("DT_FIRE").and_then(Value::as_f64).unwrap_or(0.0), 0.0);
+
+        // 3. Longbow Sharpshot multiplies direct hit damage (~4x at R5) without scaling Slash DoT base damage.
+        let dread_plain = run(json!({
+            "weapon": "/Lotus/Weapons/Tenno/Bows/StalkerBow",
+            "enemy": enemy, "level": 9999, "steelPath": true, "windowSeconds": 30,
+            "headshotChance": 1.0,
+            "mods": [], "arcanes": [],
+            "scenario": {"aiming": true, "incarnonCycle": false, "distance": 10}
+        }));
+        let dread_sharp = run(json!({
+            "weapon": "/Lotus/Weapons/Tenno/Bows/StalkerBow",
+            "enemy": enemy, "level": 9999, "steelPath": true, "windowSeconds": 30,
+            "headshotChance": 1.0,
+            "mods": [],
+            "arcanes": [{"path": "/Lotus/Upgrades/CosmeticEnhancers/Offensive/LongbowDamageOnHeadshot", "rank": 5}],
+            "scenario": {"aiming": true, "incarnonCycle": false, "distance": 10}
+        }));
+        let plain_dir = dread_plain["benchmarkTimeline"]["directWindow"].as_f64().unwrap();
+        let sharp_dir = dread_sharp["benchmarkTimeline"]["directWindow"].as_f64().unwrap();
+        let plain_dot = dread_plain["benchmarkTimeline"]["dotWindow"].as_f64().unwrap();
+        let sharp_dot = dread_sharp["benchmarkTimeline"]["dotWindow"].as_f64().unwrap();
+        assert!(
+            sharp_dir > plain_dir * 3.5 && sharp_dir < plain_dir * 4.1,
+            "expected ~3.8x-4x direct with Longbow Sharpshot: {sharp_dir}/{plain_dir}"
+        );
+        assert!(
+            (sharp_dot / plain_dot - 1.0).abs() < 0.05,
+            "expected ~1x DoT with Longbow Sharpshot: {sharp_dot}/{plain_dot}"
+        );
+    }
+
 }

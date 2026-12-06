@@ -1072,7 +1072,7 @@ impl Replay<'_> {
             view.damage_types = damage.damage_types.0;
             view.core.damage_types = view.damage_types.clone();
             if view.core.dot_base_damage.is_some() {
-                let dot_base = spec.elemental_base_total * damage.scale
+                let dot_base = spec.elemental_base_total * damage.dot_scale
                     * spec.pool_factor.unwrap_or(1.0)
                     * spec.copy_factor.unwrap_or(1.0)
                     * spec.orb.map_or(1.0, |o| o.3)

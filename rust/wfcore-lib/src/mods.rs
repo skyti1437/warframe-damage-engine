@@ -982,7 +982,7 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
         frozen_factor,
     };
     let codamage = co::co_damage(&spec, co_ops, el);
-    let dot_basis = elemental_base_total * codamage.scale * dot_extra_mult;
+    let dot_basis = elemental_base_total * codamage.dot_scale * dot_extra_mult;
     let status_ops: Vec<(u8, f64)> = co_ops.iter().map(|&(op, v)| (op, v * vsc)).collect();
     let status_multiplier = combine(1.0, &[&status_ops]);
 

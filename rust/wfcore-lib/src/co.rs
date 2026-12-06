@@ -108,8 +108,23 @@ impl Dict {
 /// 单条元素效果的伤害类型和值，无指定类型或为 DT_ANY 时类型为 None。
 pub type Element = (Option<D>, f64);
 
-/// 应用 `damage._apply_elements` 的元素加成。
+/// Apply elemental bonuses matching Warframe mod-order + native + progenitor combining.
 pub fn apply_elements(scaled_base: &Dict, base_total: f64, pre: &[Element], post: &[Element], el: &Elements) -> Dict {
+    apply_elements_with_innate(scaled_base, base_total, pre, post, 0.0, &[], el)
+}
+
+/// Apply elemental bonuses with progenitor/innate elements merged before coalescing so
+/// progenitor base elements combine into mod-formed compounds (e.g. native Cold + Cold
+/// progenitor + Heat mod -> pure Blast) without merging into innate weapon compounds.
+pub fn apply_elements_with_innate(
+    scaled_base: &Dict,
+    base_total: f64,
+    pre: &[Element],
+    post: &[Element],
+    innate_base_total: f64,
+    innate: &[(Option<D>, f64)],
+    el: &Elements,
+) -> Dict {
     let mut result = scaled_base.clone();
     let mut added = Dict::default();
     for &(dtype, value) in pre {
@@ -139,6 +154,20 @@ pub fn apply_elements(scaled_base: &Dict, base_total: f64, pre: &[Element], post
         }
         let prev = added.get_or(dtype, 0.0);
         added.set(dtype, prev + amount);
+    }
+    for &(dtype, fraction) in innate {
+        let amount = innate_base_total * fraction;
+        let Some(dtype) = dtype else { continue };
+        if amount == 0.0 {
+            continue;
+        }
+        if el.base(dtype) {
+            let prev = added.get_or(dtype, 0.0);
+            added.set(dtype, prev + amount);
+        } else {
+            let v = result.get_or(dtype, 0.0) + amount;
+            result.set(dtype, v);
+        }
     }
     coalesce(&added, &mut result, el);
     for &(dtype, value) in post {
@@ -246,14 +275,16 @@ pub struct CoSpec {
 /// 供回放读取的 `_co_damage` 结果。
 pub struct CoDamage {
     pub damage_types: Dict,
-    /// 结算近战加成后的最终伤害倍率。
+    /// Final direct/radial damage multiplier after Condition Overload, compression/next-shot, and melee scaling.
     pub scale: f64,
+    /// Status DoT base damage multiplier (excludes direct-only compression / next-shot multipliers such as Longbow Sharpshot).
+    pub dot_scale: f64,
     pub base_bracket: f64,
     pub victim_low_health_multiplier: f64,
     pub slam_damage_ratio: f64,
 }
 
-/// `damage._co_damage(spec, co_effects)`。效果组是已按状态种数缩放的（操作，值）。
+/// `damage._co_damage(spec, co_effects)` with status-scaled `(op, value)` effects.
 pub fn co_damage(spec: &CoSpec, co: &[(u8, f64)], el: &Elements) -> CoDamage {
     let status: Vec<(u8, f64)> = co.iter().map(|&(op, v)| (op, v * spec.victim_status_count)).collect();
     let mut damage_scale = combine(1.0, &[&spec.damage_scale_effects, &status], None);
@@ -266,6 +297,7 @@ pub fn co_damage(spec: &CoSpec, co: &[(u8, f64)], el: &Elements) -> CoDamage {
             ordinary_scale + raw_co * fraction
         };
     }
+    let mut dot_scale = pmax(0.0, damage_scale);
     damage_scale += spec.ordinary_scale * (spec.compression_mult - 1.0);
     damage_scale = pmax(0.0, damage_scale);
     let base_bracket = damage_scale;
@@ -283,6 +315,7 @@ pub fn co_damage(spec: &CoSpec, co: &[(u8, f64)], el: &Elements) -> CoDamage {
     if spec.melee {
         let pre_melee = damage_scale;
         damage_scale = pmax(0.0, combine(damage_scale, &[&spec.melee_damage_effects], Some(damage_scale)));
+        dot_scale = pmax(0.0, combine(dot_scale, &[&spec.melee_damage_effects], Some(dot_scale)));
         if spec.independent_slam_damage {
             slam_damage_ratio = pmax(0.0, combine(1.0, &[&spec.slam_effects], None));
         } else if !spec.slam_effects.is_empty() && damage_scale != 0.0 {
@@ -294,10 +327,15 @@ pub fn co_damage(spec: &CoSpec, co: &[(u8, f64)], el: &Elements) -> CoDamage {
     for e in scaled.0.iter_mut() {
         e.1 *= damage_scale;
     }
-    let mut damage = apply_elements(&scaled, spec.elemental_base_total * damage_scale, &spec.pre, &spec.post, el);
-    if !spec.innate.is_empty() {
-        damage = apply_innate(damage, spec.base_total * damage_scale, &spec.innate, el);
-    }
+    let mut damage = apply_elements_with_innate(
+        &scaled,
+        spec.elemental_base_total * damage_scale,
+        &spec.pre,
+        &spec.post,
+        spec.base_total * damage_scale,
+        &spec.innate,
+        el,
+    );
     if let Some(f) = spec.pool_factor {
         damage.scale(f);
     }
@@ -325,5 +363,5 @@ pub fn co_damage(spec: &CoSpec, co: &[(u8, f64)], el: &Elements) -> CoDamage {
     for entry in &mut damage.0 {
         entry.1 = pmax(0.0, entry.1);
     }
-    CoDamage { damage_types: damage, scale: damage_scale, base_bracket, victim_low_health_multiplier: victim_low, slam_damage_ratio }
+    CoDamage { damage_types: damage, scale: damage_scale, dot_scale, base_bracket, victim_low_health_multiplier: victim_low, slam_damage_ratio }
 }
