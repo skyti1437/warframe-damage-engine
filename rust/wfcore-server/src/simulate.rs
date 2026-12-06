@@ -114,6 +114,11 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
         "distance": req.scenario.distance, "cloaked": req.scenario.cloaked, "nearestEnemyDistance": req.scenario.nearest,
         "headshot": false, "hitLocation": "body"});
     if req.scenario.spread { scenario["modelSpread"] = json!(true); }
+    if let Some(state) = req.scenario.state {
+        for key in ["reinforcedBond", "tenaciousBond"] {
+            if let Some(value) = state.get(key) { scenario["combatState"][key] = value.clone(); }
+        }
+    }
     let selection = json!({"weapon": identity(req.weapon), "enemy": identity(&req.target), "kitgunParts": [],
         "mods": loadout.selection, "setPieces": loadout.set_pieces, "fireMode": req.mode, "scenario": scenario, "targetLevel": req.level,
         "armourStrip": req.strip, "elementalArmourStrip": req.elemental_strip, "steelPath": req.steel,

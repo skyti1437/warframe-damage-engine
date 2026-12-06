@@ -1,4 +1,4 @@
-use super::{named, num, rows, text, truth, request::Request, SimResult};
+use super::{named, num, rows, text, truth, request::{Request, Scenario}, SimResult};
 use crate::data::{EngineData, BUILD_LABEL};
 use serde_json::{json, Value};
 use std::{cell::RefCell, ops::Deref, rc, sync::{Arc, OnceLock}};
@@ -77,6 +77,16 @@ impl Effect {
         definition.row = OnceCell::new();
     }
 
+    pub fn use_original_galvanized_multishot_base(&mut self, original: f64) {
+        if self.source == "/Lotus/Upgrades/Mods/Rifle/WeaponFireIterationsSPSubMod"
+            && self.upgrade == "WEAPON_FIRE_ITERATIONS" && self.operation == "STACKING_MULTIPLY" {
+            let definition = Rc::make_mut(&mut self.definition);
+            definition.operation = "ADD".into();
+            definition.row = OnceCell::new();
+            self.value *= original;
+        }
+    }
+
     pub fn clear_runtime_chance(&mut self) {
         let definition = Rc::make_mut(&mut self.definition);
         definition.runtime_chance = None;
@@ -92,8 +102,8 @@ impl Effect {
         }.into()))
     }
 
-    pub fn last_multishot(value: f64) -> Self {
-        Self::export(&json!({"upgradeType":"WEAPON_FIRE_ITERATIONS", "valuePerRank": value}),
+    pub fn last_multishot(value: f64, operation: &str) -> Self {
+        Self::export(&json!({"upgradeType":"WEAPON_FIRE_ITERATIONS", "operation": operation, "valuePerRank": value}),
             "incarnon:last-round-multishot")
     }
 
@@ -191,9 +201,9 @@ fn strings(value: &Value) -> Vec<String> {
 }
 
 /// 脚本明确读取的玩家状态。状态未给出时，该进化效果保持关闭。
-fn actor_gate(condition: &Value, state: Option<&serde_json::Map<String, Value>>) -> Option<bool> {
+fn actor_gate(condition: &Value, scenario: &Scenario<'_>) -> Option<bool> {
     let script = &condition["runtimeScripts"]["apply"];
-    let state_at = |key| state.and_then(|v| v.get(key)).unwrap_or(&Value::Null);
+    let state_at = |key| scenario.state.and_then(|v| v.get(key)).unwrap_or(&Value::Null);
     let name = text(&script["Script"]);
     if script["Function"] == "StartMod" {
         return match name {
@@ -205,11 +215,60 @@ fn actor_gate(condition: &Value, state: Option<&serde_json::Map<String, Value>>)
             _ => None,
         };
     }
+    if name == "/Lotus/Scripts/Mods/NoEnemiesInRangeBuff.lua" && script["Function"] == "ApplyUpgrade"
+        && script["_upgradeType"] == "WEAPON_FIRE_ITERATIONS" && script["_operation"] == "STACKING_MULTIPLY" {
+        let ([term], [range], [value]) = (rows(&condition["effects"]),
+            rows(&script["_rangeRequired"]), rows(&script["_values"])) else { return None; };
+        let radius = range.as_f64().filter(|radius| *radius > 0.0)?;
+        if term["upgradeType"] != script["_upgradeType"] || term["operation"] != script["_operation"]
+            || (num(&term["valuePerRank"]) - num(value)).abs() >= 1e-8 {
+            return None;
+        }
+        return Some(scenario.nearest.is_some_and(|distance| distance > radius));
+    }
     if name == "/Lotus/Upgrades/Mods/ModOnAimGlideOrSlide.lua" && script["Function"] == "ModApplied"
         && script["_mustMatchWeapon"] == 1 && script["_upgradeType"] == "WEAPON_AMMO_CONSUME_RATE"
         && script["_stackingMode"] == "ADD" && rows(&condition["effects"]).len() == 1
         && (num(&condition["effects"][0]["valuePerRank"]) - num(&script["_value"])).abs() < 1e-8 {
         return Some(truth(state_at("aimGliding")) || truth(state_at("sliding")));
+    }
+    None
+}
+
+fn last_burst_multishot(condition: &Value) -> Option<f64> {
+    let script = &condition["runtimeScripts"]["apply"];
+    let [term] = rows(&condition["effects"]) else { return None; };
+    if script["Script"] == "/Lotus/Scripts/Mods/OnLastBurstCondition.lua"
+        && script["Function"] == "StartMod"
+        && term["upgradeType"] == "WEAPON_FIRE_ITERATIONS" && term["operation"] == "ADD_BASE" {
+        return term["valuePerRank"].as_f64().filter(|value| *value > 0.0);
+    }
+    None
+}
+
+fn shell_reload_fire_rate(condition: &Value) -> bool {
+    let path = "/Lotus/Upgrades/Evolutions/Shotgun/EvoShotgunShellReloadFireRate";
+    let script = &condition["runtimeScripts"]["apply"];
+    let ([event], [term]) = (rows(&condition["conditions"]), rows(&condition["effects"])) else { return false; };
+    condition["sourcePath"] == path && event == "EvoShotgunShellReloadCondition"
+        && script["Script"] == "EvoShotgunReloadShellFireRate.lua" && script["Function"] == "ApplyUpgrade"
+        && condition["maxStacks"] == 99 && condition["duration"] == 1
+        && term["upgradeType"] == "WEAPON_FIRE_RATE" && term["operation"] == "STACKING_MULTIPLY"
+        && (num(&term["valuePerRank"]) - 0.1).abs() < 1e-8
+}
+
+fn onos_consecutive_headshot(branch: &Value, condition: &Value) -> Option<i64> {
+    let ([event], [term]) = (rows(&condition["conditions"]), rows(&condition["effects"])) else { return None; };
+    let script = &condition["runtimeScripts"]["unapply"];
+    if text(&branch["path"]).ends_with("/EntratiWristGunEvoTier4A")
+        && event == "EvoTier4AOnConsecutiveHeadshotCondition"
+        && condition["maxStacks"] == 4
+        && term["upgradeType"] == "WEAPON_HEADSHOT_MULTIPLIER"
+        && term["operation"] == "STACKING_MULTIPLY"
+        && (num(&term["valuePerRank"]) - 0.3).abs() < 1e-6
+        && script["Script"] == "EntratiWristGunIncarnonConsecutiveHeadshots.lua"
+        && script["Function"] == "OnUnapplySubUpgrade" {
+        return script["_minHeadshotsCount"].as_i64().filter(|value| *value > 0);
     }
     None
 }
@@ -221,7 +280,7 @@ pub(super) struct Evolution {
     pub notes: Vec<String>,
     pub replay_notes: Vec<String>,
     pub last_multishot: f64,
-    pub last_burst: bool,
+    pub last_burst_multishot: f64,
     pub puncture_strip: f64,
     pub onos_crit_per_hit: f64,
     pub sources: Vec<Trigger>,
@@ -294,7 +353,7 @@ impl Evolution {
     pub fn resolve_initial(data: &EngineData, req: &Request<'_>, auto_search: bool) -> SimResult<Self> {
         let mut result = Self {
             choices: json!({}), policy: json!({}), effects: Vec::new(), notes: Vec::new(), replay_notes: Vec::new(),
-            last_multishot: 0.0, last_burst: false, puncture_strip: 0.0, onos_crit_per_hit: 0.0, sources: Vec::new(),
+            last_multishot: 0.0, last_burst_multishot: 0.0, puncture_strip: 0.0, onos_crit_per_hit: 0.0, sources: Vec::new(),
         };
         let incarnon = &req.weapon["incarnon"];
         let tiers = rows(&incarnon["tiers"]);
@@ -351,7 +410,7 @@ impl Evolution {
             let branches = rows(&tier["branches"]);
             if number == 1 {
                 for branch in branches {
-                    result.add_actor_effects(branch, req.scenario.state);
+                    result.add_actor_effects(branch, &req.scenario);
                 }
                 continue;
             }
@@ -383,9 +442,9 @@ impl Evolution {
         Ok(result)
     }
 
-    fn add_actor_effects(&mut self, branch: &Value, state: Option<&serde_json::Map<String, Value>>) {
+    fn add_actor_effects(&mut self, branch: &Value, scenario: &Scenario<'_>) {
         for condition in rows(&branch["conditionalEffects"]) {
-            if actor_gate(condition, state) == Some(true) {
+            if actor_gate(condition, scenario) == Some(true) {
                 let path = condition["sourcePath"].as_str().unwrap_or(text(&branch["path"]));
                 self.effects.extend(rows(&condition["effects"]).iter()
                     .filter(|v| is_weapon_effect(text(&v["upgradeType"])))
@@ -395,7 +454,7 @@ impl Evolution {
     }
 
     fn add_branch(&mut self, branch: &Value, req: &Request<'_>, infinite_sources: &Value) {
-        let state = req.scenario.state;
+        let scenario = &req.scenario;
         let path = text(&branch["path"]);
         let id = text(&branch["id"]);
         let conditions = rows(&branch["conditionalEffects"]);
@@ -423,16 +482,41 @@ impl Evolution {
             return;
         }
         let mut unknown_conditions = false;
+        let known_condition = |condition: &Value| {
+            actor_gate(condition, scenario).is_some()
+                || last_burst_multishot(condition).is_some()
+                || shell_reload_fire_rate(condition)
+                || onos_consecutive_headshot(branch, condition).is_some()
+        };
+        let runtime_handled = conditions.iter().any(known_condition);
         for (index, condition) in conditions.iter().enumerate() {
+            if let Some(value) = last_burst_multishot(condition) {
+                self.last_burst_multishot += value;
+                continue;
+            }
             let source = condition["sourcePath"].as_str().unwrap_or(path);
             let effects = rows(&condition["effects"]);
-            if passive_condition(condition) || actor_gate(condition, state).is_some()
+            if shell_reload_fire_rate(condition) {
+                // 引擎导出的 1 秒不是持续时间。层数由下一次换弹或收枪清空。
+                let mut shell_event = condition.clone();
+                shell_event["duration"] = json!(0);
+                shell_event["resetOn"] = json!(["on-reload", "on-holster"]);
+                self.sources.push(super::events::source(branch, &shell_event, index, "on-shell-reloaded",
+                    super::loadout::terms(&condition["effects"], source, 0, 1.0), None, req, None, infinite_sources));
+                continue;
+            }
+            if let Some(minimum) = onos_consecutive_headshot(branch, condition) {
+                let mut headshot_event = condition.clone();
+                headshot_event["minimumConsecutive"] = json!(minimum);
+                headshot_event["conditionText"] = json!("连续爆头达到 2 次后，每次增加 +30% 爆头伤害，最多 4 层；身体命中会清空。");
+                self.sources.push(super::events::source(branch, &headshot_event, index, "on-consecutive-headshot",
+                    super::loadout::terms(&condition["effects"], source, 0, 1.0), None, req, None, infinite_sources));
+                continue;
+            }
+            if passive_condition(condition) || known_condition(condition)
                 || (!truth(&condition["conditions"]) && !truth(&condition["runtimeScripts"]) && !truth(&condition["conditionTag"]))
                 || effects.iter().any(|row| row["upgradeType"] == "WEAPON_LAST_MULTISHOT") {
                 continue;
-            }
-            if text(&condition["runtimeScripts"]["apply"]["Script"]).ends_with("/OnLastBurstCondition.lua") {
-                self.last_burst = true;
             }
             if let Some(kind) = condition_kind(condition).filter(|_| {
                 !truth(&condition["runtimeScripts"]) && !effects.is_empty() &&
@@ -456,7 +540,7 @@ impl Evolution {
             let conditional = conditions.iter().find(|c| truth(&c["effects"]) &&
                 c["sourcePath"].as_str().unwrap_or(path) == raw["sourcePath"].as_str().unwrap_or(path));
             if let Some(condition) = conditional {
-                if actor_gate(condition, state).is_some() { continue; }
+                if known_condition(condition) { continue; }
                 if passive_condition(condition) || (!truth(&condition["conditions"]) && !truth(&condition["runtimeScripts"])) {
                     if is_weapon_effect(&effect.upgrade) { self.effects.push(effect); }
                 } else if condition_kind(condition).is_none() || truth(&condition["runtimeScripts"]) {
@@ -464,15 +548,15 @@ impl Evolution {
                 }
             } else if is_weapon_effect(&effect.upgrade) {
                 self.effects.push(effect);
-            } else {
+            } else if !(runtime_handled && effect.upgrade == "NONE") {
                 self.notes.push(format!("incarnon-{id}-{}-not-evaluated", effect.upgrade));
             }
         }
         if unknown_conditions { self.notes.push(format!("incarnon-{id}-conditional-effects-not-applied")); }
-        if truth(&branch["runtimeScripts"]) && !conditions.iter().any(|condition| actor_gate(condition, state).is_some()) {
+        if truth(&branch["runtimeScripts"]) && !runtime_handled {
             self.notes.push(format!("incarnon-{id}-runtime-scripts-not-applied"));
         }
-        self.add_actor_effects(branch, state);
+        self.add_actor_effects(branch, scenario);
         if truth(&branch["unresolvedReferences"]) { self.notes.push(format!("incarnon-{id}-unresolved-references")); }
     }
 }
@@ -513,7 +597,7 @@ fn numeric(value: &Value, default: Num) -> Num {
     else { default }
 }
 
-fn nonzero(value: &Value, default: f64) -> f64 {
+pub(super) fn nonzero(value: &Value, default: f64) -> f64 {
     value.as_f64().filter(|v| *v != 0.0).unwrap_or(default)
 }
 
@@ -874,11 +958,24 @@ impl<'a> Weapon<'a> {
                 let value = if effect.double_on_heavy_melee && heavy && self.req.melee { 2.0 * effect.value } else { effect.value };
                 (effect.classify(index, self.req, heavy), value)
             }).collect();
+        let mut add = |source, upgrade, operation, value| {
+            let effect = Effect::export(&json!({"upgradeType": upgrade,
+                "operation": operation, "valuePerRank": value}), source);
+            entries.push((effect.classify(entries.len(), self.req, heavy), effect.value));
+        };
         let fire_rate = self.req.scenario.elemental_ammo.fire_rate;
         if fire_rate > 0.0 {
-            let effect = Effect::export(&json!({"upgradeType": "WEAPON_FIRE_RATE",
-                "operation": "STACKING_MULTIPLY", "valuePerRank": fire_rate}), "external:demonium-rune");
-            entries.push((effect.classify(entries.len(), self.req, heavy), effect.value));
+            add("external:demonium-rune", "WEAPON_FIRE_RATE", "STACKING_MULTIPLY", fire_rate);
+        }
+        if let Some(state) = self.req.scenario.state {
+            // WFSim fd6b14e7f58a 将两种连结视为可独立启用的场景条件。
+            let active = |key| state.get(key).and_then(Value::as_bool) == Some(true);
+            if active("reinforcedBond") && matches!(text(&self.req.weapon["slot"]), "primary" | "secondary") {
+                add("external:reinforced-bond", "WEAPON_FIRE_RATE", "STACKING_MULTIPLY", 0.60);
+            }
+            if active("tenaciousBond") {
+                add("external:tenacious-bond", "RUNTIME_FINAL_CRIT_DAMAGE", "ADD", 1.2);
+            }
         }
         let mut fields = mods::apply_prepared_mods(prep, &entries, skipped.to_vec(), status_count);
         if index == 2 && self.profile(index)["onosCharge"].is_object() {

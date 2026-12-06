@@ -34,15 +34,17 @@ pub(crate) struct ComputeBudget {
 impl ComputeBudget {
     #[cfg(test)]
     pub fn new(started: Instant, fields: &Map<String, Value>) -> Result<Self, String> {
-        Self::configured(started, fields, 1, usize::MAX, Arc::default())
+        Self::configured(started, fields, 1, usize::MAX, Arc::default(), false)
     }
 
     pub fn configured(started: Instant, fields: &Map<String, Value>, threads: usize,
-        quota_limit: usize, signal: Arc<RequestSignal>) -> Result<Self, String> {
+        quota_limit: usize, signal: Arc<RequestSignal>, build_search: bool) -> Result<Self, String> {
         let profile = fields.get("profile").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
-        let (cap, quota) = match profile.as_str() {
-            "ultra" => (35.0, 80_000), "fast" => (60.0, 300_000),
-            "deep" | "full" => (240.0, 1_200_000), _ => (120.0, 600_000),
+        let (cap, quota) = match (profile.as_str(), build_search) {
+            ("ultra", _) => (35.0, 80_000), ("fast", _) => (60.0, 300_000),
+            ("deep" | "full", _) => (240.0, 1_200_000),
+            ("" | "standard", true) => (600.0, 600_000),
+            _ => (120.0, 600_000),
         };
         let seconds = match fields.get("_searchBudgetSeconds") {
             None => cap,
@@ -149,6 +151,33 @@ impl Drop for Reservation<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn standard_build_has_ten_minutes_with_the_existing_quota() {
+        for (profile, build_search, cap) in [
+            ("", true, 600.0),
+            ("standard", true, 600.0),
+            ("standard", false, 120.0),
+            ("", false, 120.0),
+            ("ultra", true, 35.0),
+            ("fast", true, 60.0),
+            ("deep", true, 240.0),
+            ("full", true, 240.0),
+        ] {
+            for hint in [None, Some(900.0_f64), Some(2.0)] {
+                let mut fields = json!({"profile": profile});
+                if let Some(hint) = hint { fields["_searchBudgetSeconds"] = json!(hint); }
+                let budget = ComputeBudget::configured(
+                    Instant::now(), fields.as_object().unwrap(), 1, usize::MAX,
+                    Arc::default(), build_search,
+                ).unwrap();
+                assert_eq!(budget.seconds, hint.unwrap_or(cap).min(cap));
+                if matches!(profile, "" | "standard") {
+                    assert_eq!(budget.remaining.load(Ordering::Relaxed), 600_000);
+                }
+            }
+        }
+    }
 
     #[test]
     fn caps_shorten_and_share() {

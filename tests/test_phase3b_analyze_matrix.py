@@ -326,9 +326,20 @@ def standalone_golden_response(entry):
             # 服务端安全预算对省略 _searchBudgetSeconds 的 ultra 请求强制 35s 默认上限。
             expected["searchStatus"]["work"]["budgetSeconds"] = 35.0
             expected["searchWork"]["budgetSeconds"] = 35.0
+    if entry["id"] == "build-burston-auto-tie":
+        expected = copy.deepcopy(expected)
+        # 伯斯顿 2-1 末连发基础多重已建模，不再输出未建模提示。
+        expected["unsupported"] = [
+            note for note in expected.get("unsupported", []) if not note.startswith("incarnon-2-1-")
+        ]
+        return standalone_slam_response(entry, expected)
     if entry["id"] != "analyze-burston-riven":
         return standalone_slam_response(entry, expected)
     expected = copy.deepcopy(expected)
+    expected["modelStatus"] = "modeled"
+    expected["unsupported"] = [
+        note for note in expected.get("unsupported", []) if not note.startswith("incarnon-2-1-")
+    ]
     score = 41.92283461486433
     expected["actual"].update(objectiveScore=score, scoringScore=score)
     expected["scoringValues"]["actual"] = score

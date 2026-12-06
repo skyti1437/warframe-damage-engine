@@ -253,13 +253,15 @@ pub(super) fn validate_combat_state(state: &Map<String, Value>) -> SimResult<()>
     validate_projectile_fields(state)?;
     check_keys(state, &["gaugeChargingHeadshots", "channeling", "overshields", "frameArmor", "sprintMultiplier",
         "energyPool", "frameShield", "aimGliding", "sliding", "infiniteAmmo", "zymosChildOverlap",
+        "reinforcedBond", "tenaciousBond",
         "meleeRoute", "meleeStance", "meleeCombo", "meleeTargetDistance", "selfShieldBreakForced",
         "selfShieldBreakAt", "selfShieldBreakInterval", "selfOverguardBreakAt", "selfOverguardBreakInterval",
         "selfShieldHitAt", "selfShieldHitInterval", "equipFromPrimaryAt", "equipFromPrimaryInterval",
         "perfectCharge", "abilityUseAt", "abilityUseInterval", "energySpent", "energySpendPerSecond", "abilityUses",
         "battacorCharges", "zymosChildArrivalSeconds", "zymosChildContacts", "orbAbsorbedDamageTypes",
         "projectileMode", "detonateAfterShots", "detonationWaitSeconds"], "combatState")?;
-    for key in ["gaugeChargingHeadshots", "perfectCharge", "channeling", "overshields", "aimGliding", "sliding", "infiniteAmmo", "selfShieldBreakForced"] {
+    for key in ["gaugeChargingHeadshots", "perfectCharge", "channeling", "overshields", "aimGliding",
+        "sliding", "infiniteAmmo", "selfShieldBreakForced", "reinforcedBond", "tenaciousBond"] {
         boolean(state.get(key), &format!("combatState.{key}"))?;
     }
     for key in ["frameArmor", "frameShield", "sprintMultiplier", "energyPool", "energySpent",

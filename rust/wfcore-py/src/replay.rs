@@ -1106,6 +1106,7 @@ fn extract_input<'py>(py: Python<'py>, config: &Bound<'py, PyDict>, provider: &P
         burst_rate_incarnon: opt_f("burstRateIncarnon")?,
         beam_floor_base: opt_f("beamFloorBase")?,
         last_burst: item("lastBurst")?.is_truthy()?,
+        last_round_includes_burst: false,
         magnetic_proxy: match config.get_item("magneticProxy")? {
             Some(v) if !v.is_none() => Some(v.extract()?),
             _ => None,

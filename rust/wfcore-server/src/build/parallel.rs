@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn cancel_before_dispatch_and_before_publication() {
         let signal = Arc::<RequestSignal>::default();
-        let budget = ComputeBudget::configured(Instant::now(), &Default::default(), 2, 2, signal.clone()).unwrap();
+        let budget = ComputeBudget::configured(Instant::now(), &Default::default(), 2, 2, signal.clone(), false).unwrap();
         let leases = [budget.reserve(1).unwrap(), budget.reserve(1).unwrap()];
         assert!(signal.cancel());
         assert_eq!(run_shards(&[0, 1], 1, &leases, |_, _| -> usize { panic!("dispatched after cancellation") }),
@@ -206,7 +206,7 @@ mod tests {
         drop(leases);
         assert_eq!(budget.finish(), Err(EXHAUSTED.into()));
         let signal = Arc::<RequestSignal>::default();
-        let budget = ComputeBudget::configured(Instant::now(), &Default::default(), 1, 1, signal.clone()).unwrap();
+        let budget = ComputeBudget::configured(Instant::now(), &Default::default(), 1, 1, signal.clone(), false).unwrap();
         budget.evaluation().unwrap();
         budget.finish().unwrap();
         assert!(!signal.cancel());

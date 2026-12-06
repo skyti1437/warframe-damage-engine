@@ -345,7 +345,7 @@ class Phase4aPackagingTests(unittest.TestCase):
                     expected = {"status": entry["expected"]["status"], "response": standalone_golden_response(entry)}
                     if entry["path"] == "/api/analyze":
                         profile = entry["body"].get("profile", "standard")
-                        seconds = {"ultra": 35.0, "fast": 45.0, "standard": 90.0, "deep": 240.0}[profile]
+                        seconds = {"ultra": 35.0, "fast": 60.0, "standard": 120.0, "deep": 240.0}[profile]
                         expected["response"]["searchWork"]["budgetSeconds"] = seconds
                         expected["response"]["searchStatus"]["work"]["budgetSeconds"] = seconds
                     mismatches = list(islice(differences(expected, actual), 24))

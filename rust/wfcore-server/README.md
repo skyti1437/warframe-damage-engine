@@ -16,7 +16,7 @@ python tools/package_rust_bundle.py --verify
 
 部署时解包并按 `manifest.json` 的 `upstreamFiles` 从固定上游提交取回 42 个数据文件，保留相对路径并逐个核对 `files` 中的 SHA-256。在解包目录中，Unix 上为 `wfcore-server` 设置 `0755` 权限并运行 `./wfcore-server --probe`，Windows PowerShell 中运行 `.\wfcore-server.exe --probe`。将 `--probe` 换成 `--port 8765` 可启动 HTTP 服务。运行进程只需要本机二进制和数据文件。
 
-服务使用评分算法版本、冻结数据、内置规则和打包修订量计算 FNV-1a 指纹。本版本的摘要和评分指纹均为 `9bc35f7acbe6f2d9`。`--probe`、`/api/health` 和 `/api/analyze` 使用同一个指纹。历史发行包的评分指纹为 `535ed49f5a51149d`。
+服务使用评分算法版本、冻结数据、内置规则和打包修订量计算 FNV-1a 指纹。本版本的摘要和评分指纹均为 `12c92c8b98ceb515`。`--probe`、`/api/health` 和 `/api/analyze` 使用同一个指纹。历史发行包的评分指纹为 `535ed49f5a51149d`。
 
 寇恩系模拟的 `benchmarkTimeline.spool` 记录前 512 次开火的时间、基础弹丸数、有效多重、射速和弹耗。
 
@@ -30,6 +30,12 @@ Rust 在启动时应用快照修正、合并条目、计算公开标记并序列
 - `POST /api/trait-matrix` 使用配卡搜索的参考配装，按 Forma 槽位回放基线和逐槽消融，分别运行弱点和元素试算。进程缓存保留完整矩阵，`roll` 接受 `3+1-`、`2+1-` 或 `both`。
 
 `--simulate-batch <JSON_PATH>` 和 `--build-batch <JSON_PATH>` 接受由 `{"id": "case", "body": {...}}` 条目组成的 JSON 数组。`--request-batch <JSON_PATH>` 每条另带 `method` 与 `path`，可在一个批次调用六个端点。GET 条目省略 `body`。标准输出按输入顺序给出每项的 `id`、`status` 和 `response`。每个请求体与 HTTP 使用相同的 128 KiB 上限和校验。显赫武器的战甲联动配卡仍依赖战甲计算器。
+
+伯斯顿及伯斯顿 Prime 的末连发多重按 [WFSim 的运行时结算](https://github.com/magenie33/wfsim/blob/ab917a1745bec6cdd407148512e022af67ac7d47/engine/src/fight/resolve.rs#L550-L586)计算。镀层膛室的常驻多重作用于末连发追加的基础多重，击杀叠层按武器原有基础多重计算。
+
+### 同伴连结
+
+`/api/simulate` 和 `/api/build` 可在 `scenario.combatState` 中启用 `reinforcedBond`、`tenaciousBond`，两项均为布尔值，默认关闭。设为 `true` 表示战斗期间满足相应同伴条件。强固连结要求同伴最大护盾或含过载的当前护盾高于 1200，为主武器和副武器增加 60% 射速。坚韧连结要求同伴暴击率高于 50%，在其他暴击伤害加成结算后加 1.2 倍暴击乘数。两项可以同时启用。规则参照 [WFSim 的同伴连结场景](https://github.com/magenie33/wfsim/commit/fd6b14e7f58a871d36babc347fc8ea98bb500ea3)。
 
 ## 冻结的目录兼容规则
 
@@ -53,4 +59,4 @@ Rust 在启动时应用快照修正、合并条目、计算公开标记并序列
 
 默认监听回环地址，本机客户端直接访问。绑定其他 IP 时，通过 `WF_SERVER_BEARER_TOKEN` 配置 32–256 字节可打印 ASCII 凭据。所有远端请求须带 `Authorization: Bearer <token>`，每进程每 60 秒接收最多 60 次请求（含认证失败）。远端部署应通过 TLS 代理或加密隧道传输凭据。
 
-四个计算端点共用一个工位，无等待队列。工位占用时立即返回 HTTP 503 和 `error.code = engine_busy`。健康与目录由独立 HTTP 线程响应。ultra、fast、standard、deep 的总时限分别为 35、45、90、240 秒，真实评估配额分别为 20,000、50,000、150,000、400,000 次。一次未缓存的面板或代理评分、一次实际执行的回放分支各消耗一次配额。硬度节点、路线重试与矩阵试算共用额度和截止时间。省略 profile 时使用 standard。公共分析仅接受两个布尔型 Incarnon 只读提示和有限正数 `_searchBudgetSeconds`，后者仅能缩短时限。已取得合法分析结果时返回带 `searchWork.limited` 的回执，耗尽预算且无可用结果时返回 `503 compute_budget_exhausted`。完整结果缓存仅收录 `limited == 0` 的回执。
+四个计算端点共用一个工位，无等待队列。工位占用时立即返回 HTTP 503 和 `error.code = engine_busy`。健康与目录由独立 HTTP 线程响应。ultra、fast、standard、deep 的总时限分别为 35、60、120、240 秒，真实评估配额分别为 80,000、300,000、600,000、1,200,000 次。标准档 `/api/build` 的默认时限和上限均为 600 秒，评估额度为 600,000 次。一次未缓存的面板或代理评分、一次实际执行的回放分支各消耗一次配额。硬度节点、路线重试与矩阵试算共用额度和截止时间。省略 profile 时使用 standard。公共分析仅接受两个布尔型 Incarnon 只读提示和有限正数 `_searchBudgetSeconds`，后者仅能缩短时限。已取得合法分析结果时返回带 `searchWork.limited` 的回执，耗尽预算且无可用结果时返回 `503 compute_budget_exhausted`。完整结果缓存仅收录 `limited == 0` 的回执。

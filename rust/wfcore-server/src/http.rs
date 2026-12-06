@@ -61,7 +61,10 @@ impl Service {
                 match parse_object(length, body) {
                     Err(reply) => reply,
                     Ok(fields) => {
-                        let result = ComputeBudget::configured(started, &fields, self.optimize_threads, self.quota_limit, signal).and_then(|budget| match path {
+                        let result = ComputeBudget::configured(
+                            started, &fields, self.optimize_threads, self.quota_limit, signal,
+                            path == "/api/build",
+                        ).and_then(|budget| match path {
                             "/api/build" => simulate::build::run(&self.data, &self.sim_catalog, &fields, &budget)
                                 .and_then(|result| budget.finish().map(|_| result)),
                             "/api/trait-matrix" => simulate::build::trait_matrix::run(&self.data, &self.sim_catalog, &fields, &self.trait_matrix, &budget),
@@ -458,6 +461,243 @@ mod tests {
         }));
         request.respond(response).unwrap();
     }
+    #[test]
+    fn only_standard_build_uses_the_extended_deadline() {
+        let state = state();
+        for (path, age, status) in [
+            ("/api/build", 130, 422),
+            ("/api/build", 601, 503),
+            ("/api/simulate", 130, 503),
+        ] {
+            let started = Instant::now() - std::time::Duration::from_secs(age);
+            // 缺少 weapon 的请求应在仍有预算时进入参数校验。
+            let reply = state.dispatch_at(
+                started, &Method::Post, path, Some("2"), &b"{}"[..], Arc::default(),
+            );
+            assert_eq!(reply.status, status, "{path} at {age} seconds");
+            let body: Value = serde_json::from_slice(&reply.body).unwrap();
+            let expected = if status == 503 { EXHAUSTED } else { "invalid_request" };
+            assert_eq!(body["error"]["code"], expected, "{path} at {age} seconds");
+        }
+    }
+
+    #[test]
+    fn burston_last_burst_adds_multishot_only_at_magazine_end() {
+        let state = state();
+        for weapon in ["/Lotus/Weapons/Tenno/LongGuns/PrimeBurston/PrimeBurston",
+                       "/Lotus/Weapons/Tenno/Rifle/BurstRifle"] {
+            let simulate = |tier, mode, duration| {
+                let input = json!({"weapon":weapon, "fireMode":mode,
+                    "incarnonChoices":{"tier2":tier,"tier3":"3-2","tier4":"4-2"},
+                    "enemy":"/Lotus/Types/Enemies/Orokin/OrokinHeavyFemaleAvatar",
+                    "level":170, "windowSeconds":duration, "headshotChance":0,
+                    "scenario":{"incarnonCycle":false}});
+                let bytes = serde_json::to_vec(&input).unwrap();
+                let reply = state.dispatch(&Method::Post, "/api/simulate",
+                    Some(&bytes.len().to_string()), &bytes[..]);
+                assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+                serde_json::from_slice::<Value>(&reply.body).unwrap()
+            };
+            let early = simulate("2-1", 0, 1.0);
+            let ordinary = simulate("2-2", 0, 1.0);
+            assert_eq!(early["benchmarkTimeline"]["directWindow"], ordinary["benchmarkTimeline"]["directWindow"]);
+            let full = simulate("2-1", 0, 15.0);
+            let control = simulate("2-2", 0, 15.0);
+            assert_eq!(full["moddedStats"]["multishot"], control["moddedStats"]["multishot"]);
+            assert!(full["benchmarkTimeline"]["directWindow"].as_f64().unwrap()
+                > control["benchmarkTimeline"]["directWindow"].as_f64().unwrap());
+            let incarnon = simulate("2-1", 1, 15.0);
+            let incarnon_control = simulate("2-2", 1, 15.0);
+            assert_eq!(incarnon["benchmarkTimeline"]["directWindow"],
+                       incarnon_control["benchmarkTimeline"]["directWindow"]);
+        }
+    }
+
+    #[test]
+    fn burston_last_burst_bonus_does_not_scale_with_galvanized_kill_stacks() {
+        let state = state();
+        let simulate = |tier, policy, stacks| {
+            let input = json!({
+                "weapon":"/Lotus/Weapons/Tenno/LongGuns/PrimeBurston/PrimeBurston",
+                "enemy":"/Lotus/Types/Enemies/Duviri/Avatars/DuviriMeleeAvatar",
+                "level":170, "steelPath":true, "windowSeconds":30,
+                "enemyEnhancements":{"eximus":false,"noOverguard":true},
+                "incarnonChoices":{"tier2":tier,"tier3":"3-3","tier4":"4-2"},
+                "mods":[{"path":"/Lotus/Upgrades/Mods/Rifle/WeaponFireIterationsSPMod","rank":10}],
+                "scenario":{"triggerPolicy":policy,"distance":1,"aiming":true}
+            });
+            let bytes = serde_json::to_vec(&input).unwrap();
+            let reply = state.dispatch(&Method::Post, "/api/simulate",
+                Some(&bytes.len().to_string()), &bytes[..]);
+            assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+            let result: Value = serde_json::from_slice(&reply.body).unwrap();
+            let replay = &result["benchmarkTimeline"];
+            let sources = replay["triggerSeries"].as_array().unwrap();
+            assert_eq!(sources.len(), 1);
+            assert_eq!(sources[0]["avgStacks"], stacks);
+            assert_eq!(replay["shots"], 225);
+            assert_eq!(replay["reloads"], 5);
+            replay["directWindow"].as_f64().unwrap()
+        };
+        let zero = simulate("2-2", "emergent", 0.0);
+        let five = simulate("2-2", "assumed_max", 5.0);
+        let zero_with_bonus = simulate("2-1", "emergent", 0.0);
+        let five_with_bonus = simulate("2-1", "assumed_max", 5.0);
+        assert!(five > zero && zero_with_bonus > zero);
+        let zero_gain = zero_with_bonus - zero;
+        let five_gain = five_with_bonus - five;
+        assert!((five_gain / zero_gain - 1.0).abs() < 0.005,
+            "末连发伤害增量 零层={zero_gain} 五层={five_gain}");
+    }
+
+    #[test]
+    fn vectis_distance_evolution_applies_only_outside_five_metres() {
+        let state = state();
+        for weapon in ["/Lotus/Weapons/Tenno/LongGuns/PrimeVectis/PrimeVectisRifle",
+                       "/Lotus/Weapons/Tenno/Rifle/TennoSniperRifle"] {
+            let simulate = |distance: Option<f64>| {
+                let input = json!({"weapon":weapon, "fireMode":0, "incarnonChoices":{"tier2":"2-2"},
+                    "enemy":"/Lotus/Types/Enemies/Orokin/OrokinHeavyFemaleAvatar",
+                    "scenario":{"nearestEnemyDistance":distance},"windowSeconds":3});
+                let bytes = serde_json::to_vec(&input).unwrap();
+                let reply = state.dispatch(&Method::Post, "/api/simulate",
+                    Some(&bytes.len().to_string()), &bytes[..]);
+                assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+                serde_json::from_slice::<Value>(&reply.body).unwrap()
+            };
+            for distance in [None, Some(4.0), Some(5.0)] {
+                assert_eq!(simulate(distance)["moddedStats"]["multishot"], 1.0);
+            }
+            assert_eq!(simulate(Some(6.0))["moddedStats"]["multishot"], 1.25);
+        }
+    }
+
+    #[test]
+    fn felarx_mounting_momentum_starts_after_reload_and_resets_on_next_reload() {
+        let state = state();
+        let simulate = |tier, duration| {
+            let input = json!({"weapon":"/Lotus/Weapons/Tenno/Zariman/LongGuns/PumpShotgun/ZarimanPumpShotgun",
+                "fireMode":0, "incarnonChoices":{"tier2":"2-2","tier3":tier,"tier4":"4-1","tier5":"5-3"},
+                "enemy":"/Lotus/Types/Enemies/Orokin/OrokinHeavyFemaleAvatar",
+                "scenario":{"distance":2},"windowSeconds":duration});
+            let bytes = serde_json::to_vec(&input).unwrap();
+            let reply = state.dispatch(&Method::Post, "/api/simulate",
+                Some(&bytes.len().to_string()), &bytes[..]);
+            assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+            serde_json::from_slice::<Value>(&reply.body).unwrap()
+        };
+        let early = simulate("3-3", 1.0);
+        let early_control = simulate("3-2", 1.0);
+        assert_eq!(early["benchmarkTimeline"]["directWindow"], early_control["benchmarkTimeline"]["directWindow"]);
+        let full = simulate("3-3", 25.0);
+        let control = simulate("3-2", 25.0);
+        let timeline = &full["benchmarkTimeline"];
+        assert!(!timeline["reloadShellEvents"].as_array().unwrap().is_empty());
+        assert!(timeline["windowDps"].as_f64().unwrap() > control["benchmarkTimeline"]["windowDps"].as_f64().unwrap());
+        let momentum = timeline["triggerSeries"].as_array().unwrap().iter().find(|entry|
+            entry["kind"] == "on-shell-reloaded").unwrap();
+        assert_eq!(momentum["maxStacks"], 99.0);
+        assert_eq!(momentum["resetOn"], json!(["on-reload", "on-holster"]));
+        let values = momentum["series"].as_array().unwrap();
+        assert_eq!(values[0], 0.0);
+        assert!(values.windows(2).any(|pair| pair[0] == 6.0 && pair[1] == 0.0));
+        assert_eq!(values.iter().map(|record| record.as_f64().unwrap()).fold(0.0, f64::max), 6.0);
+    }
+
+    #[test]
+    fn companion_bonds_apply_independently_to_build_and_replay() {
+        let state = state();
+        let call = |path, input: &Value, expected| {
+            let bytes = serde_json::to_vec(input).unwrap();
+            let reply = state.dispatch(&Method::Post, path, Some(&bytes.len().to_string()), &bytes[..]);
+            assert_eq!(reply.status, expected, "{}", String::from_utf8_lossy(&reply.body));
+            serde_json::from_slice::<Value>(&reply.body).unwrap()
+        };
+        let active = json!({"reinforcedBond": true, "tenaciousBond": true});
+        let rifle = "/Lotus/Weapons/Tenno/Rifle/Rifle";
+        let enemy = "/Lotus/Types/Enemies/Orokin/OrokinHeavyFemaleAvatar";
+        let mut simulate = json!({"weapon":rifle, "enemy":enemy, "windowSeconds":4,
+            "mods":[{"path":"/Lotus/Upgrades/Mods/Rifle/WeaponCritDamageMod","rank":5}]});
+        let ordinary = call("/api/simulate", &simulate, 200);
+        simulate["scenario"]["combatState"] = active.clone();
+        let bonded = call("/api/simulate", &simulate, 200);
+        let stat = |result: &Value, key| result["moddedStats"][key].as_f64().unwrap();
+        let near = |actual: f64, expected: f64| assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+        near(stat(&bonded, "fireRate"), 1.60 * stat(&ordinary, "fireRate"));
+        near(stat(&bonded, "critMultiplier"), stat(&ordinary, "critMultiplier") + 1.2);
+        assert_eq!(bonded["selection"]["scenario"]["combatState"], active);
+        assert!(bonded["benchmarkTimeline"]["shots"].as_u64() > ordinary["benchmarkTimeline"]["shots"].as_u64());
+
+        let mut build = json!({"weapon":rifle, "enemy":enemy, "windowSeconds":1,
+            "maxFill":1, "includeArcanes":false});
+        let ordinary = call("/api/build", &build, 200);
+        build["scenario"]["combatState"] = active.clone();
+        let bonded = call("/api/build", &build, 200);
+        assert_eq!(bonded["evaluationScenario"]["combatState"], active);
+        assert!(stat(&bonded, "fireRate") > stat(&ordinary, "fireRate"));
+        assert!(stat(&bonded, "critMultiplier") > stat(&ordinary, "critMultiplier"));
+
+        let mut melee = json!({"weapon":"/Lotus/Weapons/Tenno/Melee/LongSword/LongSword",
+            "enemy":enemy, "windowSeconds":1});
+        let ordinary = call("/api/simulate", &melee, 200);
+        melee["scenario"]["combatState"] = active;
+        let bonded = call("/api/simulate", &melee, 200);
+        near(stat(&bonded, "fireRate"), stat(&ordinary, "fireRate"));
+        near(stat(&bonded, "critMultiplier"), stat(&ordinary, "critMultiplier") + 1.2);
+        melee["scenario"]["combatState"]["reinforcedBond"] = json!(0.60);
+        call("/api/simulate", &melee, 422);
+    }
+
+    #[test]
+    fn onos_consecutive_headshots_stack_after_second_weakpoint_hit() {
+        let state = state();
+        let simulate = |tier5, headshot_chance: f64| {
+            let input = json!({
+                "weapon":"/Lotus/Weapons/Thanotech/EntratiWristGun/EntratiWristGunWeapon",
+                "incarnonChoices":{"tier2":"2-1","tier3":"3-1","tier4":"4-1","tier5":tier5},
+                "fireMode":0, "mods":[], "scenario":{"nearestEnemyDistance":4,"distance":2},
+                "windowSeconds":15,
+                "enemy":"/Lotus/Types/Enemies/Orokin/OrokinHeavyFemaleAvatar",
+                "headshotChance":headshot_chance
+            });
+            let bytes = serde_json::to_vec(&input).unwrap();
+            let reply = state.dispatch(&Method::Post, "/api/simulate",
+                Some(&bytes.len().to_string()), &bytes[..]);
+            assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+            serde_json::from_slice::<Value>(&reply.body).unwrap()
+        };
+        let full = simulate("5-1", 1.0);
+        let control = simulate("5-3", 1.0);
+        let body = simulate("5-1", 0.0);
+        let body_control = simulate("5-3", 0.0);
+        let half = simulate("5-1", 0.5);
+
+        let unsupported = full["unsupported"].as_array().unwrap();
+        assert!(!unsupported.iter().any(|note| note.as_str().unwrap_or_default().starts_with("incarnon-5-1-")),
+            "5-1 不应再有未建模提示: {unsupported:?}");
+        let series = full["benchmarkTimeline"]["triggerSeries"].as_array().unwrap();
+        let entry = series.iter().find(|row| row["kind"] == "on-consecutive-headshot").unwrap();
+        assert_eq!(entry["maxStacks"], 4.0);
+        let values: Vec<f64> = entry["series"].as_array().unwrap().iter()
+            .map(|v| v.as_f64().unwrap()).collect();
+        assert_eq!(values[0], 0.0, "首枪弱点不应直接叠层");
+        assert!(values.contains(&1.0) && values.contains(&2.0) && values.contains(&3.0));
+        assert_eq!(*values.last().unwrap(), 4.0, "连续弱点命中后应稳定达到 4 层");
+        assert!(full["benchmarkTimeline"]["windowDps"].as_f64().unwrap()
+            > control["benchmarkTimeline"]["windowDps"].as_f64().unwrap() * 1.5);
+
+        let body_entry = body["benchmarkTimeline"]["triggerSeries"].as_array().unwrap().iter()
+            .find(|row| row["kind"] == "on-consecutive-headshot").unwrap();
+        assert_eq!(body_entry["avgStacks"], 0.0);
+        assert!((body["benchmarkTimeline"]["windowDps"].as_f64().unwrap()
+            - body_control["benchmarkTimeline"]["windowDps"].as_f64().unwrap()).abs() < 1e-6);
+
+        let half_entry = half["benchmarkTimeline"]["triggerSeries"].as_array().unwrap().iter()
+            .find(|row| row["kind"] == "on-consecutive-headshot").unwrap();
+        let half_avg = half_entry["avgStacks"].as_f64().unwrap();
+        assert!(half_avg > 0.1 && half_avg < 4.0, "半爆头期望层数异常: {half_avg}");
+    }
+
     #[test]
     fn analysis_schema_before_cached_response() {
         let state = state();

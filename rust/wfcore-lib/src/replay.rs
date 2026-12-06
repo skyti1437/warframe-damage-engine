@@ -969,6 +969,7 @@ struct Replay<'a> {
     burst_rate_incarnon: Option<f64>,
     beam_floor_base: Option<f64>,
     last_burst: bool,
+    last_round_includes_burst: bool,
     tap_other: (f64, f64),
     /// 双重连击的每次命中增益、上限、持续时间、命中数和过期时间。
     tap: Option<(f64, f64, f64)>,
@@ -4598,8 +4599,14 @@ impl Replay<'_> {
                         }
                     }
                     let a = &self.stats[active];
-                    self.last_round = magazine_form
-                        && a.magazine > 0.0 && self.ammo > 0.0 && self.ammo <= pmax(a.ammo_cost, 1.0) + 1e-9;
+                    let last_round_cost = if self.last_round_includes_burst {
+                        let rounds = self.form_burst().0.map_or(1, |(_, count, _, _)| (count - burst_round).max(1));
+                        if self.infinite_ammo { 0.0 } else { a.ammo_cost * rounds as f64 }
+                    } else {
+                        pmax(a.ammo_cost, 1.0)
+                    };
+                    self.last_round = magazine_form && a.magazine > 0.0 && self.ammo > 0.0
+                        && last_round_cost > 0.0 && self.ammo <= last_round_cost + 1e-9;
                     let (mut active, radial) = self.model(t)?;
                     if self.projectile_sequence_length > 0 && self.stats[active].multishot != 1.0 {
                         return Err(unsupported("companion-projectile-sequence-multishot-unmodeled"));
@@ -5723,6 +5730,8 @@ pub struct TrajectoryInput {
     pub burst_rate_incarnon: Option<f64>,
     pub beam_floor_base: Option<f64>,
     pub last_burst: bool,
+    /// 让逐发取数在打空弹匣的整轮点射中收到末轮条件。
+    pub last_round_includes_burst: bool,
     pub magnetic_proxy: Option<(f32, f32)>,
     pub magnetic_weakness: Option<f32>,
     pub magnetic_electric_immune: bool,
@@ -6001,6 +6010,7 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         burst_rate_incarnon: input.burst_rate_incarnon,
         beam_floor_base: input.beam_floor_base,
         last_burst: input.last_burst,
+        last_round_includes_burst: input.last_round_includes_burst,
         tap_other: (0.0, 0.0),
         tap: input.tap,
         tap_hits: 0.0,

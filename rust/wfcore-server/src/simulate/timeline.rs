@@ -143,15 +143,33 @@ impl Provider<'_> {
             stacks.iter().map(|v| v.to_bits()).collect());
         let mut views = self.views.borrow_mut();
         if let Some(&hit) = views.index.get(&key) { return Ok(hit); }
+        let last_magazine_round = last_round && !self.weapon.is_incarnon(index);
+        let mode = &self.weapon.modes[index];
+        // WFSim ab917a1745be 将镀层膛室击杀叠层和末连发基础多重分别结算。
+        let original_multishot = (last_magazine_round && self.evolution.last_burst_multishot != 0.0)
+            .then(|| weapon::nonzero(&mode["multishot"], 1.0));
         let mut effects = self.effects.static_terms.clone();
         for (source, &stack) in self.effects.sources.iter().map(|e| &e.effects)
             .chain(self.effects.tier_terms.iter().map(|(_, _, terms)| terms)).zip(stacks) {
             if stack > 0.0 {
-                effects.extend(source.iter().cloned().map(|mut effect| { effect.value = if effect.operation == "MULTIPLY" { 1.0 + (effect.value - 1.0) * stack } else { effect.value * stack }; effect }));
+                effects.extend(source.iter().cloned().map(|mut effect| {
+                    effect.value = if effect.operation == "MULTIPLY" {
+                        1.0 + (effect.value - 1.0) * stack
+                    } else {
+                        effect.value * stack
+                    };
+                    if let Some(original) = original_multishot {
+                        effect.use_original_galvanized_multishot_base(original);
+                    }
+                    effect
+                }));
             }
         }
-        if last_round && self.evolution.last_multishot != 0.0 && !self.weapon.is_incarnon(index) {
-            effects.push(Effect::last_multishot(self.evolution.last_multishot));
+        if last_magazine_round {
+            for (value, operation) in [(self.evolution.last_multishot, "ADD"),
+                                      (self.evolution.last_burst_multishot, "ADD_BASE")] {
+                if value != 0.0 { effects.push(Effect::last_multishot(value, operation)); }
+            }
         }
         if no_co { effects.retain(|effect| effect.upgrade != "WEAPON_DAMAGE_IF_VICTIM_PROC_ACTIVE"); }
         let count = if self.exact_co_count { live } else { live.ceil() };
@@ -170,7 +188,6 @@ impl Provider<'_> {
             }
         }
         let profile = self.weapon.profile(index);
-        let mode = &self.weapon.modes[index];
         let component = match variant {
             AttackVariant::Melee(id) => self.schedule.and_then(|s| s.component(id)),
             _ => None,
@@ -991,7 +1008,7 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
             armour_base: defenses.armour, elemental_armour_strip: req.elemental_strip, extra_scale: 1.0,
             weapon_slot: text(&req.weapon["slot"]).into(), lane_stratum: 0.5, selected_incarnon: is_incarnon && cycle.is_none(),
             reload_after_every_shot: !is_incarnon && truth(weapon.mode_profile("reload-after-shot", req.mode)),
-            last_burst: evolution.last_burst,
+            last_round_includes_burst: evolution.last_burst_multishot != 0.0,
             tap: effects.double_tap,
             puncture_armor_strip: evolution.puncture_strip,
             magnetic_proxy, magnetic_weakness, magnetic_electric_immune,
