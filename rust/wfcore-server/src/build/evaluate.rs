@@ -224,6 +224,11 @@ impl Evaluator<'_> {
 
     fn reduce_panel(&self, weapon: &Weapon<'_>, effects: &[Effect], skipped: &[String],
         count: Option<usize>, metadata: bool) -> SimResult<(ModdedFields, Value, usize)> {
+        let with_form;
+        let effects = if weapon.is_incarnon(weapon.req.mode) && !self.evolution.form_effects.is_empty() {
+            with_form = effects.iter().chain(&self.evolution.form_effects).cloned().collect::<Vec<_>>();
+            with_form.as_slice()
+        } else { effects };
         let reduce = |count| weapon.panel_for_score(effects, count, skipped, metadata);
         let (fields, heavy) = reduce(count.unwrap_or(0) as f64)?;
         if let Some(count) = count { return Ok((fields, heavy, count)); }

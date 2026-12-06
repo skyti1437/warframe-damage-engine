@@ -423,7 +423,7 @@ pub(crate) fn invalid(message: impl Into<String>) -> Box<dyn Error + Send + Sync
 /// FNV-1a 只用于区分已加载的数据和规则版本。
 struct Fingerprint(u64);
 
-const SCORE_ALGORITHM: &[u8] = b"single-weapon-independent-slam-projectile-and-track1-mechanics-conditional-multishot-shell-reload-companion-bonds-wfsim-last-burst-onos-consecutive-headshot";
+const SCORE_ALGORITHM: &[u8] = b"single-weapon-independent-slam-projectile-and-track1-mechanics-conditional-multishot-shell-reload-companion-bonds-wfsim-last-burst-onos-consecutive-headshot-incarnon-adapters-complete";
 const PACKAGE_REVISION: &[u8] = b"v1.4.0-2";
 
 impl Fingerprint {
@@ -462,8 +462,8 @@ mod tests {
     fn frozen_data_uses_release_fingerprint() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let data = EngineData::load(&root).expect("加载冻结数据");
-        assert_eq!(data.runtime_digest, "12c92c8b98ceb515");
-        assert_eq!(data.health().engine_fingerprint, "12c92c8b98ceb515");
+        assert_eq!(data.runtime_digest, "7972e4c974a1d450");
+        assert_eq!(data.health().engine_fingerprint, "7972e4c974a1d450");
     }
 
     #[test]

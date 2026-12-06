@@ -25,7 +25,7 @@ SERVER = ROOT / "rust" / "target" / "release" / ("wfcore-server.exe" if os.name 
 GOLDEN = ROOT / "tests" / "golden" / "phase0_golden.json"
 HOST = "127.0.0.1"
 BUILD = "2026.08.13.13.24"
-FINGERPRINT = "12c92c8b98ceb515"
+FINGERPRINT = "7972e4c974a1d450"
 CONTENT_TYPE = "application/json; charset=utf-8"
 TIMEOUT = 15
 

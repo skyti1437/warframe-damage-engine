@@ -52,7 +52,9 @@ pub(super) fn prepare(eval: &Evaluator<'_>) -> SimResult<()> {
         for effect in &card.effects { effect.prepare_row(); }
     }
     for effect in eval.riven.into_iter().flat_map(|r| &r.effects)
-        .chain(&eval.evolution.effects).chain(&eval.arcane_panel.effects).chain(eval.external) {
+        .chain(&eval.evolution.effects).chain(&eval.evolution.form_effects)
+        .chain(eval.evolution.sources.iter().flat_map(|s| &s.effects))
+        .chain(&eval.arcane_panel.effects).chain(eval.external) {
         effect.prepare_row();
     }
     Ok(())

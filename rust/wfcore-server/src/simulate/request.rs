@@ -249,11 +249,55 @@ fn validate_projectile_fields(state: &Map<String, Value>) -> SimResult<()> {
     Ok(())
 }
 
+fn validate_reserved_context(state: &Map<String, Value>) -> SimResult<()> {
+    if let Some(v) = state.get("warframe") {
+        let obj = object(v, "combatState.warframe")?;
+        check_keys(obj, &["path", "abilityStrength", "abilityDuration", "abilityEfficiency", "abilityRange", "buffs"], "combatState.warframe")?;
+        if obj.get("path").is_some_and(|p| !p.is_null() && !p.is_string()) {
+            return Err("combatState.warframe.path 必须为字符串".into());
+        }
+        for key in ["abilityStrength", "abilityDuration", "abilityEfficiency", "abilityRange"] {
+            if let Some(n) = obj.get(key).filter(|n| !n.is_null()) {
+                number(n, &format!("combatState.warframe.{key}"), 0.0, 100.0)?;
+            }
+        }
+        if let Some(buffs) = obj.get("buffs").filter(|b| !b.is_null()) {
+            let rows = buffs.as_array().filter(|r| r.len() <= 20)
+                .ok_or("combatState.warframe.buffs 必须是至多 20 项的数组")?;
+            if rows.iter().any(|row| !row.is_string() && !row.is_object()) {
+                return Err("combatState.warframe.buffs 条目必须为字符串或对象".into());
+            }
+        }
+    }
+    if let Some(v) = state.get("companionLoadout") {
+        let obj = object(v, "combatState.companionLoadout")?;
+        check_keys(obj, &["path", "weaponPath", "mods", "bonds"], "combatState.companionLoadout")?;
+        for key in ["path", "weaponPath"] {
+            if obj.get(key).is_some_and(|p| !p.is_null() && !p.is_string()) {
+                return Err(format!("combatState.companionLoadout.{key} 必须为字符串"));
+            }
+        }
+        for key in ["mods", "bonds"] {
+            if let Some(list) = obj.get(key).filter(|b| !b.is_null()) {
+                let rows = list.as_array().filter(|r| r.len() <= 20)
+                    .ok_or_else(|| format!("combatState.companionLoadout.{key} 必须是至多 20 项的数组"))?;
+                if rows.iter().any(|row| !row.is_string() && !row.is_object()) {
+                    return Err(format!("combatState.companionLoadout.{key} 条目必须为字符串或对象"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate_combat_state(state: &Map<String, Value>) -> SimResult<()> {
     validate_projectile_fields(state)?;
+    validate_reserved_context(state)?;
     check_keys(state, &["gaugeChargingHeadshots", "channeling", "overshields", "frameArmor", "sprintMultiplier",
         "energyPool", "frameShield", "aimGliding", "sliding", "infiniteAmmo", "zymosChildOverlap",
-        "reinforcedBond", "tenaciousBond",
+        "reinforcedBond", "tenaciousBond", "companion", "companionPlayerStacks",
+        "incarnonMeleeActive", "nearbyEnemies", "nearbyRadius", "equippedWeapons", "emptySlots", "punchthroughTargets",
+        "warframe", "companionLoadout",
         "meleeRoute", "meleeStance", "meleeCombo", "meleeTargetDistance", "selfShieldBreakForced",
         "selfShieldBreakAt", "selfShieldBreakInterval", "selfOverguardBreakAt", "selfOverguardBreakInterval",
         "selfShieldHitAt", "selfShieldHitInterval", "equipFromPrimaryAt", "equipFromPrimaryInterval",
@@ -261,10 +305,11 @@ pub(super) fn validate_combat_state(state: &Map<String, Value>) -> SimResult<()>
         "battacorCharges", "zymosChildArrivalSeconds", "zymosChildContacts", "orbAbsorbedDamageTypes",
         "projectileMode", "detonateAfterShots", "detonationWaitSeconds"], "combatState")?;
     for key in ["gaugeChargingHeadshots", "perfectCharge", "channeling", "overshields", "aimGliding",
-        "sliding", "infiniteAmmo", "selfShieldBreakForced", "reinforcedBond", "tenaciousBond"] {
+        "sliding", "infiniteAmmo", "selfShieldBreakForced", "reinforcedBond", "tenaciousBond",
+        "incarnonMeleeActive", "companion", "companionPlayerStacks"] {
         boolean(state.get(key), &format!("combatState.{key}"))?;
     }
-    for key in ["frameArmor", "frameShield", "sprintMultiplier", "energyPool", "energySpent",
+    for key in ["frameArmor", "frameShield", "sprintMultiplier", "energyPool", "energySpent", "nearbyRadius",
         "selfShieldBreakAt", "selfShieldBreakInterval", "selfOverguardBreakAt", "selfOverguardBreakInterval",
         "selfShieldHitAt", "selfShieldHitInterval", "equipFromPrimaryAt", "equipFromPrimaryInterval",
         "abilityUseAt", "abilityUseInterval"] {
@@ -274,6 +319,17 @@ pub(super) fn validate_combat_state(state: &Map<String, Value>) -> SimResult<()>
         number(v, "energySpendPerSecond", 0.0, wfcore_lib::periodic::MAX_ENERGY_SPEND_PER_SECOND)?;
     }
     if let Some(v) = state.get("abilityUses") { integer(v, "combatState.abilityUses", 0, 100000)?; }
+    if let Some(v) = state.get("nearbyEnemies") { integer(v, "combatState.nearbyEnemies", 0, 1000)?; }
+    if let Some(v) = state.get("punchthroughTargets") { integer(v, "combatState.punchthroughTargets", 0, 100)?; }
+    for key in ["equippedWeapons", "emptySlots"] {
+        if let Some(v) = state.get(key) {
+            let list = v.as_array().filter(|rows| rows.len() <= 3 && rows.iter().all(|item| item.as_str().is_some_and(|s| !s.is_empty())))
+                .ok_or_else(|| format!("combatState.{key} 必须是至多 3 项的非空字符串数组"))?;
+            if key == "emptySlots" && list.iter().any(|item| !matches!(text(item), "primary" | "secondary" | "melee")) {
+                return Err("combatState.emptySlots 仅支持 primary、secondary 或 melee".into());
+            }
+        }
+    }
     for key in ["meleeRoute", "meleeStance", "meleeCombo"] {
         if state.get(key).is_some_and(|v| !v.is_string()) { return Err(format!("{key} 必须为字符串")); }
     }

@@ -69,7 +69,12 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
     let effects = loadout.effects(&evolution.effects, &arcane.effects, true);
     let mut skipped = loadout.skipped.clone();
     skipped.extend(arcane.skipped.iter().chain(&loadout.riven_skipped).cloned());
-    let (fields, heavy, count) = snapshot(&effects, &skipped, &mut types)?;
+    let panel_effects;
+    let snapshot_effects = if weapon.is_incarnon(req.mode) && !evolution.form_effects.is_empty() {
+        panel_effects = effects.iter().chain(&evolution.form_effects).cloned().collect::<Vec<_>>();
+        panel_effects.as_slice()
+    } else { effects.as_slice() };
+    let (fields, heavy, count) = snapshot(snapshot_effects, &skipped, &mut types)?;
     let core = weapon::core(&fields, &mut types, target.faction, target.bracket);
     let at_location = |hit| {
         let mut direct = damage::direct(&fields, &core, &types, &target, &defs, hit);
@@ -115,8 +120,14 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
         "headshot": false, "hitLocation": "body"});
     if req.scenario.spread { scenario["modelSpread"] = json!(true); }
     if let Some(state) = req.scenario.state {
-        for key in ["reinforcedBond", "tenaciousBond"] {
+        for key in ["reinforcedBond", "tenaciousBond", "warframe", "companionLoadout"] {
             if let Some(value) = state.get(key) { scenario["combatState"][key] = value.clone(); }
+        }
+        if state.get("warframe").is_some_and(truth) {
+            unsupported.insert("warframe-context-reserved-not-evaluated".into());
+        }
+        if state.get("companionLoadout").is_some_and(truth) {
+            unsupported.insert("companion-loadout-reserved-not-evaluated".into());
         }
     }
     let selection = json!({"weapon": identity(req.weapon), "enemy": identity(&req.target), "kitgunParts": [],
@@ -168,7 +179,10 @@ pub(crate) fn run(data: &EngineData, catalog: &SimCatalog, fields: &Map<String, 
     if !arcanes.cards.is_empty() {
         let duration = result["killTimeline"]["killTime"].as_f64().filter(|v| *v > 0.0).unwrap_or(30.0).min(30.0);
         let dps = |arcane_effects: &[Effect]| -> SimResult<f64> {
-            let effects = loadout.effects(&evolution.effects, arcane_effects, false);
+            let mut effects = loadout.effects(&evolution.effects, arcane_effects, false);
+            if weapon.is_incarnon(req.mode) && !evolution.form_effects.is_empty() {
+                effects.extend_from_slice(&evolution.form_effects);
+            }
             let mut types = Types::new();
             for (name, _) in &req.forced { types.id(name); }
             let (fields, _, _) = snapshot(&effects, &[], &mut types)?;

@@ -149,6 +149,9 @@ impl Provider<'_> {
         let original_multishot = (last_magazine_round && self.evolution.last_burst_multishot != 0.0)
             .then(|| weapon::nonzero(&mode["multishot"], 1.0));
         let mut effects = self.effects.static_terms.clone();
+        if self.weapon.is_incarnon(index) && !self.evolution.form_effects.is_empty() {
+            effects.extend_from_slice(&self.evolution.form_effects);
+        }
         for (source, &stack) in self.effects.sources.iter().map(|e| &e.effects)
             .chain(self.effects.tier_terms.iter().map(|(_, _, terms)| terms)).zip(stacks) {
             if stack > 0.0 {
@@ -283,6 +286,33 @@ impl Provider<'_> {
         if self.weapon.is_incarnon(index) && radials.is_empty()
             && matches!(text(&cycle["referenceId"]), "burston_incarnon" | "burston_prime_incarnon") {
             radials.push(views.push(self.part(index, mode, &effects, &cycle["radial"], ReplayPart::Terminal, count)?));
+        }
+        if let Some((damage, _radius, hold)) = self.evolution.miter_charge_aoe {
+            if index == 0 && !self.weapon.is_incarnon(index) {
+                packet.fields.charge_seconds += hold;
+                let prep = self.weapon.prepare_replay_part(index, ReplayPart::MiterChargeAoe, || {
+                    let mut miter = mode.clone();
+                    miter["falloffRange"] = json!([0, 0]);
+                    miter["falloffMinDamage"] = json!(1);
+                    miter["damage"]["types"] = json!({"DT_EXPLOSION": damage});
+                    miter["damage"]["forcedProcs"] = json!([]);
+                    miter
+                })?;
+                let miter_effects: Vec<_> = effects.iter()
+                    .filter(|e| e.upgrade != "WEAPON_DAMAGE_IF_VICTIM_PROC_ACTIVE")
+                    .cloned().collect();
+                let mut miter_fields = self.weapon.reduce_prepared(index, &prep, &miter_effects, 0.0, false, &[]);
+                miter_fields.radial_only = true;
+                miter_fields.weakpoint_damage_bonus = 0.0;
+                miter_fields.weakpoint_crit_chance_bonus = wfcore_lib::mods::Num::F(0.0);
+                miter_fields.weakpoint_crit_chance_relative = wfcore_lib::mods::Num::F(0.0);
+                miter_fields.bodyshot_crit_multiplier = 1.0;
+                miter_fields.headshot_bonus_multiplier = 1.0;
+                let mut miter_packet = Packet::new(miter_fields);
+                miter_packet.mode = index;
+                miter_packet.radial = true;
+                radials.push(views.push(miter_packet));
+            }
         }
         if heavy && self.schedule.is_some_and(|s| s.slam_wave.is_some()) {
             let prep = self.weapon.prepare_replay_part(index, ReplayPart::SlamWave, || {
@@ -965,9 +995,19 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
     let state = |key: &str| req.scenario.state.and_then(|s| s.get(key)).unwrap_or(&Value::Null);
     let actor_events: Vec<_> = req.scenario.actor_events()
         .map(|(first, interval, kind)| (first, interval, kind.to_owned())).collect();
+    let restore = evolution.ammo_restore.as_ref().map(|spec| replay::Restore {
+        kind: spec.kind.clone(),
+        chance: spec.chance,
+        fraction: spec.fraction,
+        amount: spec.amount,
+        once_per_shot: spec.once_per_shot,
+        victim_proc_type: spec.victim_proc_type.as_deref().map(|name| types.id(name)),
+    });
     let track_kills = sources.iter().any(|source| !source.actor_only && source.per_event != 0.0
-        && source.kind.as_deref() == Some("on-headshot-kill"));
-    let feedback = track_kills || sources.iter().any(|source| !source.actor_only && source.per_event != 0.0 && source.free_ammo);
+        && source.kind.as_deref() == Some("on-headshot-kill"))
+        || restore.as_ref().is_some_and(|spec| spec.kind == "on-headshot-kill");
+    let feedback = track_kills || restore.is_some()
+        || sources.iter().any(|source| !source.actor_only && source.per_event != 0.0 && source.free_ammo);
     let magnetic_proxy = super::magnetic::proxy(target.record);
     let magnetic_weakness = super::magnetic::weakness(weapon.data, weapon.path);
     let magnetic_electric_immune = super::magnetic::electricity_immune(target.record);
@@ -991,7 +1031,7 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
             battery: battery["regenPerSecond"].as_f64().map(|regen| {
                 (num(&battery["delayEmptySeconds"]), num(&battery["delayPartialSeconds"]), regen)
             }),
-            rate_spool, beacon, zenistar_disc,
+            rate_spool, beacon, zenistar_disc, restore: restore.clone(),
             projectile_state: stackable::State {
                 isolated: state("projectileMode") == "isolated",
                 manual: state("projectileMode") == "manual", detonate_after: state("detonateAfterShots").as_f64(),
@@ -1008,6 +1048,9 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
             armour_base: defenses.armour, elemental_armour_strip: req.elemental_strip, extra_scale: 1.0,
             weapon_slot: text(&req.weapon["slot"]).into(), lane_stratum: 0.5, selected_incarnon: is_incarnon && cycle.is_none(),
             reload_after_every_shot: !is_incarnon && truth(weapon.mode_profile("reload-after-shot", req.mode)),
+            refill_growth: evolution.refill_growth,
+            field_duration: evolution.field_duration,
+            punchthrough: num(state("punchthroughTargets")),
             last_round_includes_burst: evolution.last_burst_multishot != 0.0,
             tap: effects.double_tap,
             puncture_armor_strip: evolution.puncture_strip,
@@ -1212,6 +1255,9 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
                 "deployments": details.zenistar_deployments.iter().map(|&(start, end, combo)|
                     json!({"time": start, "expires": end, "comboMultiplier": combo})).collect::<Vec<_>>(),
                 "auraTicks": details.zenistar_ticks});
+        } else if let Some(multiplier) = evolution.field_duration {
+            result["fieldDuration"] = json!({"id": "torid-renewed-horror", "multiplier": multiplier,
+                "used": details.field_duration.0, "ready": details.field_duration.1});
         }
         if buzlok_primary {
             if req.scenario.aiming {

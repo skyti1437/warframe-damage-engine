@@ -728,6 +728,77 @@ mod tests {
     }
 
     #[test]
+    fn incarnon_adapters_and_reserved_loadout_context_work_end_to_end() {
+        let state = state();
+        let enemy = "/Lotus/Types/Enemies/Grineer/AIWeek/Avatars/NightwatchHeavyGunnerAvatar";
+        let run = |body: Value| {
+            let wire = state.simulate_batch(json!([{"id": 1, "body": body}])).unwrap();
+            let row: Value = serde_json::from_slice(&wire).unwrap();
+            assert_eq!(row[0]["status"], 200, "{}", row[0]["response"]);
+            row[0]["response"].clone()
+        };
+        // 1. Stat conversion: Dera Vandal (SC -> CC) and Vectis Prime (CC -> SC).
+        let dera = run(json!({"weapon":"/Lotus/Weapons/ClanTech/Energy/DeraVandal","enemy":enemy,"windowSeconds":5,"incarnonChoices":{"tier4":"4-2"}}));
+        assert!((dera["moddedStats"]["critChance"].as_f64().unwrap() - 0.155).abs() < 1e-6);
+        assert!(dera["unsupported"].as_array().unwrap().is_empty());
+        let vectis = run(json!({"weapon":"/Lotus/Weapons/Tenno/LongGuns/PrimeVectis/PrimeVectisRifle","enemy":enemy,"windowSeconds":5,"incarnonChoices":{"tier4":"4-3"}}));
+        assert!((vectis["moddedStats"]["statusChance"].as_f64().unwrap() - 0.39).abs() < 1e-6);
+        assert!(vectis["unsupported"].as_array().unwrap().is_empty());
+        // 2. Furis Stormburst (+0.4 multishot per stack on electric victim) vs 2-1.
+        let furis_base = run(json!({"weapon":"/Lotus/Weapons/Tenno/Pistol/AutoPistol","enemy":enemy,"windowSeconds":10,"incarnonChoices":{"tier2":"2-1"},"mods":[{"path":"/Lotus/Upgrades/Mods/Pistol/WeaponElectricityDamageMod","rank":5}]}));
+        let furis_storm = run(json!({"weapon":"/Lotus/Weapons/Tenno/Pistol/AutoPistol","enemy":enemy,"windowSeconds":10,"incarnonChoices":{"tier2":"2-2"},"mods":[{"path":"/Lotus/Upgrades/Mods/Pistol/WeaponElectricityDamageMod","rank":5}]}));
+        assert!(furis_storm["benchmarkTimeline"]["windowDps"].as_f64().unwrap() > furis_base["benchmarkTimeline"]["windowDps"].as_f64().unwrap() * 1.5);
+        assert!(furis_storm["unsupported"].as_array().unwrap().is_empty());
+        // 3. Stug 2-1 fire-stacking multishot & 4-3 incarnon form doubling.
+        let stug_inc = run(json!({"weapon":"/Lotus/Weapons/Grineer/Pistols/GrineerCrossbow/GrineerGooGun","enemy":enemy,"fireMode":2,"windowSeconds":10,"incarnonChoices":{"tier2":"2-1","tier4":"4-3"}}));
+        assert!((stug_inc["moddedStats"]["statusChance"].as_f64().unwrap() - 0.60).abs() < 1e-6);
+        assert!(stug_inc["benchmarkTimeline"]["triggerSeries"].as_array().unwrap().iter().any(|s| s["kind"] == "on-fire" && s["avgStacks"].as_f64().unwrap() > 0.0));
+        // 4. Sybaris Prime 4-1 formGate doubles status chance only in incarnon form.
+        let syb_base = run(json!({"weapon":"/Lotus/Weapons/Tenno/LongGuns/PrimeSybaris/PrimeSybarisRifle","enemy":enemy,"fireMode":0,"windowSeconds":5,"incarnonChoices":{"tier4":"4-1"}}));
+        let syb_inc = run(json!({"weapon":"/Lotus/Weapons/Tenno/LongGuns/PrimeSybaris/PrimeSybarisRifle","enemy":enemy,"fireMode":1,"windowSeconds":5,"incarnonChoices":{"tier4":"4-1"}}));
+        assert!((syb_base["moddedStats"]["statusChance"].as_f64().unwrap() - 0.33).abs() < 1e-6);
+        assert!((syb_inc["moddedStats"]["statusChance"].as_f64().unwrap() - 0.53).abs() < 1e-6);
+        // 5. Dual Toxocyst 2-2 ability multishot.
+        let tox_0 = run(json!({"weapon":"/Lotus/Weapons/Infested/Pistols/InfVomitGun/InfVomitGunWep","enemy":enemy,"windowSeconds":5,"incarnonChoices":{"tier2":"2-2"}}));
+        let tox_10 = run(json!({"weapon":"/Lotus/Weapons/Infested/Pistols/InfVomitGun/InfVomitGunWep","enemy":enemy,"windowSeconds":5,"incarnonChoices":{"tier2":"2-2"},"scenario":{"combatState":{"abilityUses":10}}}));
+        assert!(tox_10["benchmarkTimeline"]["windowDps"].as_f64().unwrap() > tox_0["benchmarkTimeline"]["windowDps"].as_f64().unwrap() * 1.4);
+        // 6. Onos 5-2 & Felarx 5-2 punchthrough targets + Felarx 3-1 reload toggle.
+        let onos_0 = run(json!({"weapon":"/Lotus/Weapons/Thanotech/EntratiWristGun/EntratiWristGunWeapon","enemy":enemy,"windowSeconds":10,"incarnonChoices":{"tier2":"2-1","tier3":"3-1","tier4":"4-1","tier5":"5-2"}}));
+        let onos_1 = run(json!({"weapon":"/Lotus/Weapons/Thanotech/EntratiWristGun/EntratiWristGunWeapon","enemy":enemy,"windowSeconds":10,"incarnonChoices":{"tier2":"2-1","tier3":"3-1","tier4":"4-1","tier5":"5-2"},"scenario":{"combatState":{"punchthroughTargets":1}}}));
+        assert!(onos_1["benchmarkTimeline"]["windowDps"].as_f64().unwrap() > onos_0["benchmarkTimeline"]["windowDps"].as_f64().unwrap() * 2.0);
+        let felarx_2 = run(json!({"weapon":"/Lotus/Weapons/Tenno/Zariman/LongGuns/PumpShotgun/ZarimanPumpShotgun","enemy":enemy,"windowSeconds":10,"incarnonChoices":{"tier2":"2-1","tier3":"3-1","tier4":"4-1","tier5":"5-2"},"scenario":{"combatState":{"punchthroughTargets":2}}}));
+        assert!(felarx_2["benchmarkTimeline"]["triggerSeries"].as_array().unwrap().iter().any(|s| s["kind"] == "on-three-enemy-punchthrough" && s["avgStacks"].as_f64().unwrap() > 0.5));
+        assert!(felarx_2["benchmarkTimeline"]["triggerSeries"].as_array().unwrap().iter().any(|s| s["kind"] == "on-reload-toggle"));
+        // 7. Torid 3-2 field duration & Miter 4-1 charge explosion AoE.
+        let torid = run(json!({"weapon":"/Lotus/Weapons/ClanTech/Bio/BioWeapon","enemy":enemy,"windowSeconds":20,"incarnonChoices":{"tier3":"3-2"}}));
+        assert!(torid["benchmarkTimeline"]["fieldDuration"]["used"].as_i64().unwrap() >= 1);
+        let miter = run(json!({"weapon":"/Lotus/Weapons/Grineer/LongGuns/GrineerSawbladeGun/SawBladeGun","enemy":enemy,"windowSeconds":15,"incarnonChoices":{"tier4":"4-1"}}));
+        assert!(miter["benchmarkTimeline"]["procCounts"]["DT_EXPLOSION"].as_f64().unwrap() > 0.0);
+        // 8. Bronco energy spent + enemy count & Vasto empty slot + equip from primary & Dread Stalker set.
+        let bronco_off = run(json!({"weapon":"/Lotus/Weapons/Tenno/Pistol/BroncoPrime","enemy":enemy,"windowSeconds":10,"incarnonChoices":{"tier2":"2-2","tier4":"4-1"}}));
+        let bronco_on = run(json!({"weapon":"/Lotus/Weapons/Tenno/Pistol/BroncoPrime","enemy":enemy,"windowSeconds":10,"incarnonChoices":{"tier2":"2-2","tier4":"4-1"},"scenario":{"combatState":{"energySpent":200,"nearbyEnemies":6,"nearbyRadius":6}}}));
+        assert!(bronco_on["benchmarkTimeline"]["windowDps"].as_f64().unwrap() > bronco_off["benchmarkTimeline"]["windowDps"].as_f64().unwrap() * 2.0);
+        let vasto_on = run(json!({"weapon":"/Lotus/Weapons/Tenno/Pistols/PrimeVasto/PrimeVastoPistol","enemy":enemy,"windowSeconds":5,"incarnonChoices":{"tier2":"2-1"},"scenario":{"combatState":{"emptySlots":["primary"]}}}));
+        assert!((vasto_on["moddedStats"]["totalDamage"].as_f64().unwrap() - 174.0).abs() < 1e-6);
+        let dread_off = run(json!({"weapon":"/Lotus/Weapons/Tenno/Bows/StalkerBow","enemy":enemy,"windowSeconds":10,"incarnonChoices":{"tier2":"2-2"}}));
+        let dread_on = run(json!({"weapon":"/Lotus/Weapons/Tenno/Bows/StalkerBow","enemy":enemy,"windowSeconds":10,"incarnonChoices":{"tier2":"2-2"},"scenario":{"combatState":{"equippedWeapons":["/Lotus/Weapons/Tenno/ThrowingWeapons/StalkerKunai","/Lotus/Weapons/Tenno/Melee/Scythe/StalkerScytheWeapon"]}}}));
+        assert!(dread_on["benchmarkTimeline"]["windowDps"].as_f64().unwrap() > dread_off["benchmarkTimeline"]["windowDps"].as_f64().unwrap());
+        // 9. Primary Acuity locks Burston 2-1 last-burst multishot.
+        let acuity = json!([{"path":"/Lotus/Upgrades/Mods/Rifle/WeaponWeakpointCriticalChanceMod","rank":10}]);
+        let b21 = run(json!({"weapon":"/Lotus/Weapons/Tenno/LongGuns/PrimeBurston/PrimeBurston","enemy":enemy,"windowSeconds":10,"incarnonChoices":{"tier2":"2-1"},"mods":acuity}));
+        let b22 = run(json!({"weapon":"/Lotus/Weapons/Tenno/LongGuns/PrimeBurston/PrimeBurston","enemy":enemy,"windowSeconds":10,"incarnonChoices":{"tier2":"2-2"},"mods":acuity}));
+        assert!((b21["benchmarkTimeline"]["windowDps"].as_f64().unwrap() - b22["benchmarkTimeline"]["windowDps"].as_f64().unwrap()).abs() < 1e-6);
+        // 10. Reserved warframe & companionLoadout context validation and explicit diagnostics.
+        let reserved = run(json!({"weapon":"/Lotus/Weapons/ClanTech/Energy/DeraVandal","enemy":enemy,"windowSeconds":5,"scenario":{"combatState":{"warframe":{"path":"/Lotus/Powersuits/Rhino/Rhino","abilityStrength":2.0},"companionLoadout":{"path":"/Lotus/Types/Sentinels/SentinelPowersuits/NautilusPowerSuit"}}}}));
+        let unsup = reserved["unsupported"].as_array().unwrap();
+        assert!(unsup.contains(&json!("warframe-context-reserved-not-evaluated")));
+        assert!(unsup.contains(&json!("companion-loadout-reserved-not-evaluated")));
+        let bad = state.simulate_batch(json!([{"id":1,"body":{"weapon":"/Lotus/Weapons/ClanTech/Energy/DeraVandal","enemy":enemy,"windowSeconds":5,"scenario":{"combatState":{"warframe":{"unknownKey":1}}}}}])).unwrap();
+        let bad_row: Value = serde_json::from_slice(&bad).unwrap();
+        assert_eq!(bad_row[0]["status"], 422);
+    }
+
+    #[test]
     fn simulation_wire_identity_and_rate_limit() {
         let state = state();
         let mut body = json!({"weapon":"/Lotus/Weapons/Tenno/LongGuns/PrimeBurston/PrimeBurston",
