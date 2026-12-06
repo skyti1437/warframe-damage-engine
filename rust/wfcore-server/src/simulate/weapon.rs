@@ -1180,14 +1180,37 @@ impl<'a> Weapon<'a> {
 
     pub(super) fn innate_effects(&self, index: usize) -> &[Effect] {
         self.cache[index].innate.get_or_init(|| {
-            self.innate.iter().filter(|source| {
+            let mut out: Vec<Effect> = self.innate.iter().filter(|source| {
                 !truth(&source["fireModes"]) || rows(&source["fireModes"]).iter().any(|v| v == index)
             }).flat_map(|source| rows(&source["effects"]).iter()
                 .filter(|effect| is_weapon_effect(text(&effect["upgradeType"]))
                     && (source["perfectReloadRange"].is_null() || self.req.scenario.perfect_reload
                         || effect["upgradeType"] != "WEAPON_RELOAD_TIME"))
                 .map(|effect| Effect::export(effect, text(&source["path"]))))
-                .collect()
+                .collect();
+            if let Some(sniper) = self.data.mechanics.get("sniper-mechanics")
+                .and_then(|m| m["weapons"].get(self.path))
+                .filter(|v| v.is_object())
+            {
+                let zoom = &sniper["zoom"];
+                let behaviors = rows(&sniper["combo"]["behaviors"]);
+                let mode_ok = behaviors.is_empty() || behaviors.iter().any(|v| v == index);
+                if mode_ok && (!truth(&zoom["aimGated"]) || self.req.scenario.aiming) {
+                    for raw in rows(&zoom["effects"]) {
+                        if !is_weapon_effect(text(&raw["upgradeType"])) {
+                            continue;
+                        }
+                        let mut adapted = raw.clone();
+                        if adapted.get("valuePerRank").is_none() {
+                            if let Some(v) = raw.get("value") {
+                                adapted["valuePerRank"] = v.clone();
+                            }
+                        }
+                        out.push(Effect::export(&adapted, "sniper-mechanics:zoom"));
+                    }
+                }
+            }
+            out
         })
     }
 
@@ -1350,7 +1373,18 @@ impl<'a> Weapon<'a> {
         let draw_ratio = if perfect_release { num(&perfect["ratio"]) } else { 1.0 };
         let base = named(&damage["types"]);
         if base.is_empty() { return Err("射击模式缺少伤害数据".into()); }
-        let scaling = nonzero(&mode["chargeDamageMultiplier"], 1.0);
+        let base_total = psum(base.iter().map(|(_, v)| *v));
+        let spool_damage_scale = if index == 0 && !part {
+            let expected = match self.path {
+                "/Lotus/Weapons/Grineer/KuvaLich/LongGuns/Kohm/KuvaKohm" => Some(10.0),
+                "/Lotus/Weapons/Grineer/LongGuns/GrnSpark/GrnSparkRifle"
+                | "/Lotus/Weapons/Grineer/Pistols/GrnKohmPistol/GrnKohmPistol"
+                | "/Lotus/Weapons/Grineer/Pistols/GrnDWUniques/GrnTwinKohmaks" => Some(15.0),
+                _ => None,
+            };
+            if expected.is_some_and(|want| (base_total - want).abs() <= 0.02) { 2.0 } else { 1.0 }
+        } else { 1.0 };
+        let scaling = nonzero(&mode["chargeDamageMultiplier"], 1.0) * spool_damage_scale;
         let continuous = mode["trigger"] == "/Lotus/Language/Menu/Loadout_TriggerContinous";
         let native_multishot = nonzero(&mode["multishot"], 1.0);
         let proc = num(&damage["procChance"]);
@@ -1364,7 +1398,8 @@ impl<'a> Weapon<'a> {
         let reload_each = truth(self.mode_profile("reload-after-shot", index));
         let rr = rows(&mode["falloffRange"]);
         let falloff = rr.first().and_then(Value::as_f64).zip(rr.get(1).and_then(Value::as_f64))
-            .zip(mode["falloffMinDamage"].as_f64()).map(|((start, end), min)| (start, end, min));
+            .zip(mode["falloffMinDamage"].as_f64().map(|min| min * spool_damage_scale))
+            .map(|((start, end), min)| (start, end, min));
         let mut notes = Vec::new();
         if !part && truth(&damage["components"]) && !["radial", "radials", "lingering", "pureRadial"]
             .iter().any(|k| truth(&profile[*k])) {

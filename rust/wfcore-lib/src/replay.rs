@@ -919,8 +919,10 @@ struct Replay<'a> {
     /// 次要低温赋能的每次穿刺所施加的冰冷层数与生效占比。
     cryogenic: Option<(f64, f64)>,
     cryogenic_expected: f64,
-    /// Latron 灵化形态每颗带穿刺异常的弹丸削减的护甲。
+    /// Latron 灵化形态每颗带穿刺异常的弹丸削减的护甲（同一发弹丸直击与爆炸合并计一次）。
     puncture_armor_strip: f64,
+    puncture_strip_time: f64,
+    puncture_strip_remaining: f64,
     /// 次要妨害赋能的概率、生效占比、上次判定射击和累计值。
     encumber: Option<(f64, f64)>,
     encumber_time: f64,
@@ -1069,6 +1071,14 @@ impl Replay<'_> {
             let mut view = self.stats[st].clone();
             view.damage_types = damage.damage_types.0;
             view.core.damage_types = view.damage_types.clone();
+            if view.core.dot_base_damage.is_some() {
+                let dot_base = spec.elemental_base_total * damage.scale
+                    * spec.pool_factor.unwrap_or(1.0)
+                    * spec.copy_factor.unwrap_or(1.0)
+                    * spec.orb.map_or(1.0, |o| o.3)
+                    * spec.final_damage.as_ref().map_or(1.0, |f| f.0);
+                view.core.dot_base_damage = Some(pmax(0.0, dot_base));
+            }
             view.base_damage_bracket = damage.base_bracket;
             view.victim_low_health_multiplier = damage.victim_low_health_multiplier;
             view.slam_damage_ratio = damage.slam_damage_ratio;
@@ -2595,6 +2605,8 @@ impl Replay<'_> {
         self.heat_mode_sources = [None; 2];
         for chain in self.heat_sources.iter_mut() { chain.reset(); }
         self.puncture_strip = 0.0;
+        self.puncture_strip_time = f64::NEG_INFINITY;
+        self.puncture_strip_remaining = 1.0;
         if !allow_kill_triggers { return Ok(()); }
         self.signal("on-kill", t, 1.0);
         let slot = self.weapon_slot.to_lowercase();
@@ -2960,7 +2972,7 @@ impl Replay<'_> {
     fn add_procs_data(&mut self, st: usize, aim: f64, t: f64, data: &Packet, weapon: bool,
                       beam_ramp: f64) -> ReplayResult<()> {
         let generation = self.gen;
-        if self.puncture_armor_strip != 0.0 && !self.stats[st].radial_only && weapon {
+        if self.puncture_armor_strip != 0.0 && weapon {
             let s = &self.stats[st];
             let forced = s.native_forced_procs.iter().find(|x| x.0 == PUNCTURE).map(|x| x.1).unwrap_or(0.0)
                 + self.forced_procs.iter().find(|x| x.0 == PUNCTURE).map(|x| x.1).unwrap_or(0.0);
@@ -2974,8 +2986,16 @@ impl Replay<'_> {
                 let whole = status.floor();
                 1.0 - pow(1.0 - share, whole) * (1.0 - (status - whole) * share)
             };
-            let bullets = if s.continuous { 1.0 } else { s.multishot };
-            self.puncture_strip = pmin(1.0, self.puncture_strip + self.puncture_armor_strip * bullets * probability);
+            if probability > 0.0 {
+                if (t - self.puncture_strip_time).abs() > 1e-9 {
+                    self.puncture_strip_time = t;
+                    self.puncture_strip_remaining = 1.0;
+                }
+                let bullets = if s.continuous { 1.0 } else { s.multishot };
+                let effective = self.puncture_strip_remaining * probability;
+                self.puncture_strip_remaining *= 1.0 - probability;
+                self.puncture_strip = pmin(1.0, self.puncture_strip + self.puncture_armor_strip * bullets * effective);
+            }
         }
         if let Some((chance, uptime)) = self.encumber {
             if weapon && self.status_rate_multiplier > 0.0 {
@@ -4955,8 +4975,11 @@ impl Replay<'_> {
                     if let Some((spool, steps, pellets, cost)) = pellet_shot {
                         (speed, native_refire_delay) = spool.cadence.refire(speed, steps);
                         active = self.derive(active, 54, f64::from(pellets), |v| {
-                            v.multishot *= f64::from(pellets);
+                            let factor = f64::from(pellets);
+                            v.multishot *= factor;
                             v.core.multishot = v.multishot;
+                            v.status_chance /= factor;
+                            v.core.status_chance = v.status_chance;
                             v.ammo_cost = cost;
                         });
                         // 射速使用同一连续发数，直到该武器的射速也到顶。
@@ -5966,6 +5989,8 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         cryogenic: input.cryogenic,
         cryogenic_expected: 0.0,
         puncture_armor_strip: input.puncture_armor_strip,
+        puncture_strip_time: f64::NEG_INFINITY,
+        puncture_strip_remaining: 1.0,
         encumber: input.encumber,
         encumber_time: f64::NEG_INFINITY,
         encumber_remaining: 1.0,

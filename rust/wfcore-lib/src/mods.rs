@@ -835,7 +835,6 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
         } else {
             let factor = amplified / multishot;
             pool_factor = Some(factor);
-            compression_mult *= factor;
         }
     }
     let mut copy_factor = None;
@@ -845,7 +844,6 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
             let total = 1.0 + extra * share;
             let factor = total / multishot;
             copy_factor = Some(factor);
-            compression_mult *= factor;
             let copy_chance = combine(copy_cc.unwrap_or(critchance).f(), &[crit_ops]);
             let copy_multiplier = combine(quantize(copy_cm.unwrap_or(prep.crit_multiplier.f()) + flat_crit_damage.f()), &[&relative]);
             let cc = crit_chance.f();
@@ -859,13 +857,9 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
             }
         }
     }
-    // 近战伤害 MOD 会进入异常伤害基数。
+    // 近战伤害 MOD 会进入异常伤害基数；异况超量（CO / GunCO）将在下方 codamage 结算后并入。
     let melee_ops: Vec<(u8, f64)> = melee_idx.iter().map(|&i| (rows[i].op, rows[i].value)).collect();
-    let mut dot_scale = pmax(0.0, combine(1.0, &[&scale_ops]));
-    if prep.melee {
-        dot_scale = pmax(0.0, co::combine(dot_scale, &[&melee_ops], Some(dot_scale)));
-    }
-    let mut dot_basis = elemental_base_total * dot_scale * compression_mult;
+    let mut dot_extra_mult = pool_factor.unwrap_or(1.0) * copy_factor.unwrap_or(1.0);
     // 结算持续伤害的元素倍率。
     let typed = |name: &str| -> Vec<(u8, f64)> {
         pre_idx.iter().chain(post_idx.iter()).filter(|&&i| nonempty(&rows[i].damage_type) == Some(name))
@@ -889,7 +883,7 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
         let atten = pow(0.66, shields as f64);
         let electric_bonus = prep.orb_passes as f64 * electric;
         orb = Some((electric_bonus, special, prep.orb_passes, atten));
-        dot_basis *= atten;
+        dot_extra_mult *= atten;
         dot_elements[3].1 += electric_bonus;
         crit_chance = Num::F(crit_chance.f() + 0.25 * shields as f64);
         crit_multiplier *= 1.25;
@@ -923,7 +917,7 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
         }
     }
     let final_spec = if final_damage.f() != 1.0 || !typed_final.is_empty() {
-        dot_basis *= final_damage.f();
+        dot_extra_mult *= final_damage.f();
         Some((final_damage, Dict(typed_final.iter().map(|x| (x.0, x.2)).collect())))
     } else {
         None
@@ -988,6 +982,7 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
         frozen_factor,
     };
     let codamage = co::co_damage(&spec, co_ops, el);
+    let dot_basis = elemental_base_total * codamage.scale * dot_extra_mult;
     let status_ops: Vec<(u8, f64)> = co_ops.iter().map(|&(op, v)| (op, v * vsc)).collect();
     let status_multiplier = combine(1.0, &[&status_ops]);
 

@@ -42,11 +42,31 @@ pub(super) fn apply(engine: &mut EngineData, wiki_weapon_overrides: &Value) -> R
             records.entry(key).or_insert_with(|| value.clone());
         }
     }
+    if let Some(records) = reference["incarnon"].as_object_mut() {
+        apply_wfsim_transmute_timings(records);
+    }
     apply_mod_releases(engine);
     apply_disposition(engine);
     apply_client_updates(engine)?;
     add_dark_split_forms(engine);
     Ok(())
+}
+
+fn apply_wfsim_transmute_timings(records: &mut serde_json::Map<String, Value>) {
+    // 对齐 WFSim 实测校准的灵化进出变身耗时，同时保持上游冻结数据文件逐字节不变。
+    for entry in records.values_mut() {
+        let Some(id) = entry["referenceId"].as_str() else { continue; };
+        let Some((enter, exit)) = (match id {
+            "dera_incarnon" | "dera_vandal_incarnon" => Some((1.4, 0.7)),
+            "latron_wraith_incarnon" | "telos_boltor_incarnon" => Some((1.4, 1.0)),
+            "laetum_incarnon" | "strun_prime_incarnon" => Some((2.0, 1.0)),
+            "felarx_incarnon" | "onos_incarnon" | "phenmor_incarnon" => Some((3.0, 1.0)),
+            other if other.ends_with("_incarnon") => Some((1.4, 0.6)),
+            _ => None,
+        }) else { continue; };
+        entry["enterSeconds"] = json!(enter);
+        entry["exitSeconds"] = json!(exit);
+    }
 }
 
 pub(crate) fn merge(target: &mut Value, patch: &Value) {

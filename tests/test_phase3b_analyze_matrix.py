@@ -340,8 +340,4 @@ def standalone_golden_response(entry):
     expected["unsupported"] = [
         note for note in expected.get("unsupported", []) if not note.startswith("incarnon-2-1-")
     ]
-    score = 41.92283461486433
-    expected["actual"].update(objectiveScore=score, scoringScore=score)
-    expected["scoringValues"]["actual"] = score
-    expected["actualGain"] = 60.376641734837946
     return expected

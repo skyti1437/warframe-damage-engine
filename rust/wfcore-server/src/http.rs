@@ -728,6 +728,54 @@ mod tests {
     }
 
     #[test]
+    fn latron_radial_flensing_and_kohm_pellet_spool_match_calibrated_mechanics() {
+        let state = state();
+        let enemy = "/Lotus/Types/Enemies/Orokin/OrokinHeavyFemaleAvatar";
+        let run = |body: Value| {
+            let wire = state.simulate_batch(json!([{"id": 1, "body": body}])).unwrap();
+            let row: Value = serde_json::from_slice(&wire).unwrap();
+            assert_eq!(row[0]["status"], 200, "{}", row[0]["response"]);
+            row[0]["response"].clone()
+        };
+        // 1. Latron Prime Incarnon Flensing Spikes strips armor via its Puncture radial explosion.
+        let latron = run(json!({
+            "weapon": "/Lotus/Weapons/Tenno/Rifle/LatronPrime",
+            "enemy": enemy, "level": 9999, "steelPath": true, "fireMode": 1, "windowSeconds": 10,
+            "incarnonChoices": {"tier2": "2-1", "tier3": "3-2", "tier4": "4-1"},
+            "mods": [
+                {"path": "/Lotus/Upgrades/Mods/Rifle/DualStat/CorruptedCritRateFireRateRifle", "rank": 5},
+                {"path": "/Lotus/Upgrades/Mods/Rifle/WeaponCritDamageMod", "rank": 5}
+            ],
+            "scenario": {"aiming": true, "incarnonCycle": false, "distance": 10}
+        }));
+        let points = latron["benchmarkTimeline"]["points"].as_array().unwrap();
+        let last = points.last().unwrap();
+        assert!(last["punctureArmourStrip"].as_f64().unwrap() > 0.9, "expected radial puncture strip: {last}");
+        // 2. Kuva Kohm doubles raw export base damage (10 -> 20) and divides status chance across spooled pellets.
+        let kohm = run(json!({
+            "weapon": "/Lotus/Weapons/Grineer/KuvaLich/LongGuns/Kohm/KuvaKohm",
+            "enemy": enemy, "level": 9999, "steelPath": true, "fireMode": 0, "windowSeconds": 30,
+            "innateElement": "DT_FIRE", "innateElementValue": 0.6,
+            "mods": [
+                {"path": "/Lotus/Upgrades/Mods/Shotgun/WeaponFireIterationsSPMod", "rank": 10},
+                {"path": "/Lotus/Upgrades/Mods/Shotgun/WeaponStatusChanceSPMod", "rank": 10},
+                {"path": "/Lotus/Upgrades/Mods/Shotgun/DualStat/CorruptedCritChanceFireRateShotgun", "rank": 5},
+                {"path": "/Lotus/Upgrades/Mods/Shotgun/Expert/WeaponCritDamageModExpert", "rank": 10},
+                {"path": "/Lotus/Upgrades/Mods/Shotgun/DualStat/PoisonEventShotgunMod", "rank": 3},
+                {"path": "/Lotus/Upgrades/Mods/Shotgun/DualStat/IceEventShotgunMod", "rank": 3},
+                {"path": "/Lotus/Upgrades/Mods/Shotgun/WeaponFireRateMod", "rank": 5},
+                {"path": "/Lotus/Upgrades/Mods/Shotgun/Expert/WeaponDamageAmountModExpert", "rank": 10}
+            ],
+            "scenario": {"aiming": true, "distance": 10}
+        }));
+        let total_procs: f64 = kohm["benchmarkTimeline"]["procCounts"].as_object().unwrap()
+            .values().filter_map(Value::as_f64).sum();
+        assert!(total_procs > 700.0 && total_procs < 1400.0, "expected spooled per-pellet status division, got {total_procs}");
+        let dps = kohm["benchmarkTimeline"]["windowDps"].as_f64().unwrap();
+        assert!(dps > 200_000.0 && dps < 270_000.0, "expected Kuva Kohm L9999 DPS near WFSim 242k, got {dps}");
+    }
+
+    #[test]
     fn incarnon_adapters_and_reserved_loadout_context_work_end_to_end() {
         let state = state();
         let enemy = "/Lotus/Types/Enemies/Grineer/AIWeek/Avatars/NightwatchHeavyGunnerAvatar";
@@ -1006,6 +1054,68 @@ mod tests {
         assert!(rest.contains("422"));
         server.unblock();
         for worker in workers { worker.join().unwrap(); }
+    }
+
+    #[test]
+    fn gunco_dot_scaling_sniper_mechanics_and_vectis_incarnon_radial() {
+        let state = state();
+        let enemy = "/Lotus/Types/Enemies/Orokin/OrokinHeavyFemaleAvatar";
+        let run = |body: Value| -> Value {
+            let wire = state.simulate_batch(json!([{"id": 1, "body": body}])).unwrap();
+            let rows: Value = serde_json::from_slice(&wire).unwrap();
+            assert_eq!(rows[0]["status"], 200, "{}", rows[0]["response"]);
+            rows[0]["response"].clone()
+        };
+        // 1. Innate GunCO (Cedo Prime) scales dot_base_damage and Heat DoT with active statuses.
+        let cedo = run(json!({
+            "weapon": "/Lotus/Weapons/Tenno/LongGuns/PrimeCedo/PrimeCedoWeapon",
+            "enemy": enemy, "level": 9999, "steelPath": true, "windowSeconds": 30,
+            "mods": [{"path": "/Lotus/Upgrades/Mods/Shotgun/WeaponFireDamageMod", "rank": 5}],
+            "scenario": {"aiming": true, "distance": 2}
+        }));
+        let cedo_dot = cedo["benchmarkTimeline"]["dotWindow"].as_f64().unwrap();
+        assert!(cedo_dot > 1300.0, "expected Cedo innate GunCO to scale Heat DoT, got {cedo_dot}");
+
+        // 2. Sniper mechanics: Vectis Prime applies zoom headshot bonus, sniper combo across base + incarnon,
+        // and head-only 150 Cold radial in Incarnon form.
+        let vectis_body = run(json!({
+            "weapon": "/Lotus/Weapons/Tenno/LongGuns/PrimeVectis/PrimeVectisRifle",
+            "enemy": enemy, "level": 9999, "steelPath": true, "fireMode": 1, "windowSeconds": 15,
+            "headshotChance": 0.0,
+            "incarnonChoices": {"tier2": "2-1", "tier3": "3-1", "tier4": "4-3"},
+            "mods": [{"path": "/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod", "rank": 10}],
+            "scenario": {"aiming": true, "incarnonCycle": true, "combatState": {"gaugeChargingHeadshots": true}}
+        }));
+        assert_eq!(vectis_body["benchmarkTimeline"]["sniperCombo"]["minimumHits"], 5);
+        assert!(vectis_body["moddedStats"]["headshot_bonus_multiplier"].as_f64().unwrap() > 1.5);
+        let vectis_head = run(json!({
+            "weapon": "/Lotus/Weapons/Tenno/LongGuns/PrimeVectis/PrimeVectisRifle",
+            "enemy": enemy, "level": 9999, "steelPath": true, "fireMode": 1, "windowSeconds": 15,
+            "headshotChance": 1.0,
+            "incarnonChoices": {"tier2": "2-1", "tier3": "3-1", "tier4": "4-3"},
+            "mods": [{"path": "/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod", "rank": 10}],
+            "scenario": {"aiming": true, "incarnonCycle": true, "combatState": {"gaugeChargingHeadshots": true}}
+        }));
+        let cold_body = vectis_body["benchmarkTimeline"]["procCounts"]["DT_FREEZE"].as_f64().unwrap_or(0.0);
+        let cold_head = vectis_head["benchmarkTimeline"]["procCounts"]["DT_FREEZE"].as_f64().unwrap_or(0.0);
+        assert!(cold_head > cold_body, "expected Vectis Incarnon head-only Cold radial: head={cold_head} body={cold_body}");
+        assert!(
+            vectis_head["benchmarkTimeline"]["windowDps"].as_f64().unwrap()
+                > vectis_body["benchmarkTimeline"]["windowDps"].as_f64().unwrap() * 4.0
+        );
+        let vectis_no_aim = run(json!({
+            "weapon": "/Lotus/Weapons/Tenno/LongGuns/PrimeVectis/PrimeVectisRifle",
+            "enemy": enemy, "level": 9999, "steelPath": true, "fireMode": 1, "windowSeconds": 15,
+            "headshotChance": 1.0,
+            "incarnonChoices": {"tier2": "2-1", "tier3": "3-1", "tier4": "4-3"},
+            "mods": [{"path": "/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod", "rank": 10}],
+            "scenario": {"aiming": false, "incarnonCycle": true, "combatState": {"gaugeChargingHeadshots": true}}
+        }));
+        assert!(vectis_no_aim["benchmarkTimeline"]["sniperCombo"].is_null());
+        assert!(
+            vectis_head["benchmarkTimeline"]["windowDps"].as_f64().unwrap()
+                > vectis_no_aim["benchmarkTimeline"]["windowDps"].as_f64().unwrap() * 2.0
+        );
     }
 
 }

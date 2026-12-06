@@ -283,9 +283,15 @@ impl Provider<'_> {
         }
         // 档案中的末端爆炸与变形主弹各自结算，但使用同一份暴击和触发面板基值。
         let cycle = self.weapon.incarnon;
-        if self.weapon.is_incarnon(index) && radials.is_empty()
-            && matches!(text(&cycle["referenceId"]), "burston_incarnon" | "burston_prime_incarnon") {
-            radials.push(views.push(self.part(index, mode, &effects, &cycle["radial"], ReplayPart::Terminal, count)?));
+        if self.weapon.is_incarnon(index) && radials.is_empty() {
+            let ref_id = text(&cycle["referenceId"]);
+            if matches!(ref_id, "burston_incarnon" | "burston_prime_incarnon") {
+                radials.push(views.push(self.part(index, mode, &effects, &cycle["radial"], ReplayPart::Terminal, count)?));
+            } else if matches!(ref_id, "vectis_incarnon" | "vectis_prime_incarnon") && cycle["radial"].is_object() {
+                let mut part = self.part(index, mode, &effects, &cycle["radial"], ReplayPart::Terminal, count)?;
+                part.head_only = true;
+                radials.push(views.push(part));
+            }
         }
         if let Some((damage, _radius, hold)) = self.evolution.miter_charge_aoe {
             if index == 0 && !self.weapon.is_incarnon(index) {
@@ -810,7 +816,7 @@ fn calibrated_beam(weapon: &Weapon<'_>, index: usize) -> replay::BeamRampSpec {
     let mut spec = replay::BeamRampSpec { floor: floor(weapon.profile(index), co),
         rise: 0.6, hold: 0.8, decay: 1.2, per_target: true };
     match name {
-        "Phantasma" | "Phantasma Prime" => spec.floor = 0.02,
+        "Phantasma" | "Phantasma Prime" => spec.floor = 0.15,
         "Amprex" | "Ignis" | "Ignis Wraith" | "Nukor" | "Kuva Nukor" | "Glaxion"
         | "Glaxion Vandal" | "Tenet Glaxion" | "Cycron" | "Tenet Cycron" | "Spectra"
         | "Spectra Vandal" | "Quanta" | "Quanta Vandal" | "Ocucor" => spec.floor = 0.2,
@@ -1038,8 +1044,29 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
                 wait: num(state("detonationWaitSeconds")), mq_augment: effects.mq_augment_rank.is_some(),
                 ..Default::default()
             },
-            shot_combo: (buzlok_primary && req.scenario.aiming)
-                .then(|| replay::ShotCombo::new(false, 5.0, 3.0, 0.5, 3.0).resetting()),
+            shot_combo: if buzlok_primary && req.scenario.aiming {
+                Some(replay::ShotCombo::new(false, 5.0, 3.0, 0.5, 3.0).resetting())
+            } else if req.scenario.aiming {
+                weapon.data.mechanics.get("sniper-mechanics")
+                    .and_then(|m| m["weapons"].get(weapon.path))
+                    .and_then(|s| s.get("combo"))
+                    .filter(|c| c.is_object() && num(&c["min"]) > 0.0)
+                    .and_then(|c| {
+                        let behaviors = rows(&c["behaviors"]);
+                        let active_ok = behaviors.is_empty()
+                            || behaviors.iter().any(|v| v == req.mode)
+                            || (cycle.is_some() && behaviors.iter().any(|v| v == 0));
+                        let incarnon_ok = rows(&c["incarnonModes"]).iter().any(|v| v == req.mode)
+                            || behaviors.iter().any(|v| v == 1);
+                        active_ok.then(|| replay::ShotCombo::new(
+                            incarnon_ok,
+                            num(&c["min"]),
+                            super::weapon::nonzero(&c["seconds"], 2.0),
+                            super::weapon::nonzero(&c["tierBonus"], 0.5),
+                            super::weapon::nonzero(&c["tierFactor"], 3.0),
+                        ))
+                    })
+            } else { None },
             shell: shell["reloadPerShell"].as_f64().map(|v| (num(&shell["reloadStart"]), v, num(&shell["reloadEnd"]))),
             shell_mode_switch: truth(&shell["modeSwitchLoadsShell"]), cycle,
             head: req.aim, status_rate_multiplier: if schedule.is_some() { 1.0 } else { status_rate },
@@ -1267,6 +1294,26 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
             if let Some(spec) = beacon {
                 result["beacon"] = json!({"durationSeconds": spec.duration, "flatCritChance": spec.crit_bonus,
                     "events": details.beacon_events});
+            }
+        } else if req.scenario.aiming {
+            if let Some(c) = weapon.data.mechanics.get("sniper-mechanics")
+                .and_then(|m| m["weapons"].get(weapon.path))
+                .and_then(|s| s.get("combo"))
+                .filter(|c| c.is_object() && num(&c["min"]) > 0.0)
+            {
+                let behaviors = rows(&c["behaviors"]);
+                let active_ok = behaviors.is_empty()
+                    || behaviors.iter().any(|v| v == req.mode)
+                    || (is_incarnon && behaviors.iter().any(|v| v == 0));
+                if active_ok {
+                    result["sniperCombo"] = json!({
+                        "minimumHits": num(&c["min"]) as i64,
+                        "durationSeconds": super::weapon::nonzero(&c["seconds"], 2.0),
+                        "tierBonus": super::weapon::nonzero(&c["tierBonus"], 0.5),
+                        "tierFactor": super::weapon::nonzero(&c["tierFactor"], 3.0),
+                        "resetsCompletely": false,
+                    });
+                }
             }
         }
         if weapon.path == super::request::RECONIFEX {
