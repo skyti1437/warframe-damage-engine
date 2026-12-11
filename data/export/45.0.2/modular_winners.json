@@ -1,0 +1,1095 @@
+{
+ "aliases": {
+  "/lotus/weapons/infested/pistols/infkitgun/barrels/infbarrelbeam/infmodularbarrelbeampart": "/Lotus/Weapons/Infested/Pistols/InfKitGun/Barrels/InfBarrelBeam/InfModularBarrelBeamPart",
+  "/lotus/weapons/infested/pistols/infkitgun/barrels/infbarrelegg/infmodularbarreleggpart": "/Lotus/Weapons/Infested/Pistols/InfKitGun/Barrels/InfBarrelEgg/InfModularBarrelEggPart",
+  "/lotus/weapons/ostron/melee/modularmelee01/tip/tipfive": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipFive",
+  "/lotus/weapons/ostron/melee/modularmelee01/tip/tipfour": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipFour",
+  "/lotus/weapons/ostron/melee/modularmelee01/tip/tipone": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipOne",
+  "/lotus/weapons/ostron/melee/modularmelee01/tip/tipsix": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipSix",
+  "/lotus/weapons/ostron/melee/modularmelee01/tip/tipthree": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipThree",
+  "/lotus/weapons/ostron/melee/modularmelee01/tip/tiptwo": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipTwo",
+  "/lotus/weapons/ostron/melee/modularmelee02/tip/tipeleven": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipEleven",
+  "/lotus/weapons/ostron/melee/modularmelee02/tip/tipnine": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipNine",
+  "/lotus/weapons/ostron/melee/modularmelee02/tip/tipten": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipTen",
+  "/lotus/weapons/ostron/melee/modularmeleeinfested/tips/infestedtipone": "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipOne",
+  "/lotus/weapons/ostron/melee/modularmeleeinfested/tips/infestedtiptwo": "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipTwo",
+  "/lotus/weapons/solarisunited/secondary/sumodularsecondaryset1/barrel/sumodularsecondarybarrelapart": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelAPart",
+  "/lotus/weapons/solarisunited/secondary/sumodularsecondaryset1/barrel/sumodularsecondarybarrelbpart": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelBPart",
+  "/lotus/weapons/solarisunited/secondary/sumodularsecondaryset1/barrel/sumodularsecondarybarrelcpart": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelCPart",
+  "/lotus/weapons/solarisunited/secondary/sumodularsecondaryset1/barrel/sumodularsecondarybarreldpart": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelDPart",
+  "balla": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipOne",
+  "catchmoon": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelAPart",
+  "cyath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipFour",
+  "dehtat": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipFive",
+  "dokrahm": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipEleven",
+  "gaze": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelDPart",
+  "kronsh": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipSix",
+  "mewan": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipThree",
+  "ooltha": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipTwo",
+  "plague keewar": "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipTwo",
+  "plague kripath": "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipOne",
+  "rabvee": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipTen",
+  "rattleguts": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelCPart",
+  "sep": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipNine",
+  "sepfahn": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipNine",
+  "sporelacer": "/Lotus/Weapons/Infested/Pistols/InfKitGun/Barrels/InfBarrelEgg/InfModularBarrelEggPart",
+  "tombfinger": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelBPart",
+  "vermisplicer": "/Lotus/Weapons/Infested/Pistols/InfKitGun/Barrels/InfBarrelBeam/InfModularBarrelBeamPart",
+  "凝目": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelDPart",
+  "响胆": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelCPart",
+  "墓指": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelBPart",
+  "孢射": "/Lotus/Weapons/Infested/Pistols/InfKitGun/Barrels/InfBarrelEgg/InfModularBarrelEggPart",
+  "捕月": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelAPart",
+  "棍击": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipTwo",
+  "瘟疫克瓦尔": "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipTwo",
+  "瘟疫克锐派": "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipOne",
+  "碎骨": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipSix",
+  "舞刺": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipOne",
+  "苏斫": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipThree",
+  "虫置": "/Lotus/Weapons/Infested/Pistols/InfKitGun/Barrels/InfBarrelBeam/InfModularBarrelBeamPart",
+  "重割": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipEleven",
+  "铁花": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipFive",
+  "锤锋": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipTen",
+  "镰刃": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipFour"
+ },
+ "buildLabel": "45.0.2",
+ "kitgun": {
+  "/Lotus/Weapons/Infested/Pistols/InfKitGun/Barrels/InfBarrelBeam/InfModularBarrelBeamPart": {
+   "candidates": {
+    "primary": {
+     "disposition": 1.2,
+     "kpm": 16.229162,
+     "mods": [
+      "重口径",
+      "敏锐主武",
+      "致命火力",
+      "低温弹头 Prime",
+      "铝热焊弹",
+      "弱点感应",
+      "卑劣加速",
+      "膛线"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Vermisplicer",
+       "nameZh": "虫置",
+       "path": "/Lotus/Weapons/Infested/Pistols/InfKitGun/Barrels/InfBarrelBeam/InfModularBarrelBeamPart"
+      },
+      {
+       "nameEn": "Tremor",
+       "nameZh": "震颤",
+       "path": "/Lotus/Weapons/SolarisUnited/Primary/SUModularPrimarySet1/Handles/SUModularPrimaryHandleDPart"
+      },
+      {
+       "nameEn": "Killstream",
+       "nameZh": "连杀",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Clip/SUModularCritIIReloadIClipPart"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/Infested/Pistols/InfKitGun/Barrels/InfBarrelBeam/InfModularBarrelBeamPart",
+      "/Lotus/Weapons/SolarisUnited/Primary/SUModularPrimarySet1/Handles/SUModularPrimaryHandleDPart",
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Clip/SUModularCritIIReloadIClipPart"
+     ],
+     "screened": 100,
+     "slot": "primary",
+     "verified": 4,
+     "weapon": "/Lotus/Weapons/SolarisUnited/Primary/LotusModularPrimaryBeam"
+    },
+    "secondary": {
+     "disposition": 1.2,
+     "kpm": 14.614202,
+     "mods": [
+      "瘟疫手枪",
+      "结霜侵蚀",
+      "火焰装填 Prime",
+      "敏锐手枪",
+      "黄蜂螫刺",
+      "弱点专精 Prime",
+      "乏能迅敏",
+      "重装火力"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Vermisplicer",
+       "nameZh": "虫置",
+       "path": "/Lotus/Weapons/Infested/Pistols/InfKitGun/Barrels/InfBarrelBeam/InfModularBarrelBeamPart"
+      },
+      {
+       "nameEn": "Haymaker",
+       "nameZh": "重拳",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Handle/SUModularSecondaryHandleCPart"
+      },
+      {
+       "nameEn": "Splat",
+       "nameZh": "溅击",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Clip/SUModularCritIICapIClipPart"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/Infested/Pistols/InfKitGun/Barrels/InfBarrelBeam/InfModularBarrelBeamPart",
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Handle/SUModularSecondaryHandleCPart",
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Clip/SUModularCritIICapIClipPart"
+     ],
+     "screened": 100,
+     "slot": "secondary",
+     "verified": 5,
+     "weapon": "/Lotus/Weapons/SolarisUnited/Secondary/LotusModularSecondaryBeam"
+    }
+   },
+   "nameEn": "Vermisplicer",
+   "nameZh": "虫置"
+  },
+  "/Lotus/Weapons/Infested/Pistols/InfKitGun/Barrels/InfBarrelEgg/InfModularBarrelEggPart": {
+   "candidates": {
+    "primary": {
+     "disposition": 1.2,
+     "kpm": 8.062671,
+     "mods": [
+      "重口径",
+      "敏锐主武",
+      "低温弹头 Prime",
+      "致命火力",
+      "铝热焊弹",
+      "弱点感应",
+      "卑劣加速",
+      "野火"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Sporelacer",
+       "nameZh": "孢射",
+       "path": "/Lotus/Weapons/Infested/Pistols/InfKitGun/Barrels/InfBarrelEgg/InfModularBarrelEggPart"
+      },
+      {
+       "nameEn": "Tremor",
+       "nameZh": "震颤",
+       "path": "/Lotus/Weapons/SolarisUnited/Primary/SUModularPrimarySet1/Handles/SUModularPrimaryHandleDPart"
+      },
+      {
+       "nameEn": "Macro Arcroid",
+       "nameZh": "巨匣 弃脓",
+       "path": "/Lotus/Weapons/Infested/Pistols/InfKitGun/Clips/InfClipBig/InfModularClipBigPart"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/Infested/Pistols/InfKitGun/Barrels/InfBarrelEgg/InfModularBarrelEggPart",
+      "/Lotus/Weapons/SolarisUnited/Primary/SUModularPrimarySet1/Handles/SUModularPrimaryHandleDPart",
+      "/Lotus/Weapons/Infested/Pistols/InfKitGun/Clips/InfClipBig/InfModularClipBigPart"
+     ],
+     "screened": 100,
+     "slot": "primary",
+     "verified": 4,
+     "weapon": "/Lotus/Weapons/SolarisUnited/Primary/LotusModularPrimaryLauncher"
+    },
+    "secondary": {
+     "disposition": 1.2,
+     "kpm": 6.978343,
+     "mods": [
+      "火焰装填 Prime",
+      "半自动手枪炮轰",
+      "敏锐手枪",
+      "灼痕焦点",
+      "弱点专精 Prime",
+      "黄蜂螫刺",
+      "手枪元素师",
+      "匍匐靶心"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Sporelacer",
+       "nameZh": "孢射",
+       "path": "/Lotus/Weapons/Infested/Pistols/InfKitGun/Barrels/InfBarrelEgg/InfModularBarrelEggPart"
+      },
+      {
+       "nameEn": "Haymaker",
+       "nameZh": "重拳",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Handle/SUModularSecondaryHandleCPart"
+      },
+      {
+       "nameEn": "Macro Thymoid",
+       "nameZh": "巨匣 抑脓",
+       "path": "/Lotus/Weapons/Infested/Pistols/InfKitGun/Clips/InfClipBig/InfModularClipBigCritStatPart"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/Infested/Pistols/InfKitGun/Barrels/InfBarrelEgg/InfModularBarrelEggPart",
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Handle/SUModularSecondaryHandleCPart",
+      "/Lotus/Weapons/Infested/Pistols/InfKitGun/Clips/InfClipBig/InfModularClipBigCritStatPart"
+     ],
+     "screened": 100,
+     "slot": "secondary",
+     "verified": 5,
+     "weapon": "/Lotus/Weapons/SolarisUnited/Secondary/LotusModularSecondaryShotgun"
+    }
+   },
+   "nameEn": "Sporelacer",
+   "nameZh": "孢射"
+  },
+  "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelAPart": {
+   "candidates": {
+    "primary": {
+     "disposition": 1.2,
+     "kpm": 10.762341,
+     "mods": [
+      "急冻控场 Prime",
+      "毒素弹幕",
+      "烈焰",
+      "镀层 地狱弹膛",
+      "抵近射击 Prime",
+      "霰弹弹幕",
+      "降速暴击",
+      "破灭 Prime"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Catchmoon",
+       "nameZh": "捕月",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelAPart"
+      },
+      {
+       "nameEn": "Tremor",
+       "nameZh": "震颤",
+       "path": "/Lotus/Weapons/SolarisUnited/Primary/SUModularPrimarySet1/Handles/SUModularPrimaryHandleDPart"
+      },
+      {
+       "nameEn": "Macro Arcroid",
+       "nameZh": "巨匣 弃脓",
+       "path": "/Lotus/Weapons/Infested/Pistols/InfKitGun/Clips/InfClipBig/InfModularClipBigPart"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelAPart",
+      "/Lotus/Weapons/SolarisUnited/Primary/SUModularPrimarySet1/Handles/SUModularPrimaryHandleDPart",
+      "/Lotus/Weapons/Infested/Pistols/InfKitGun/Clips/InfClipBig/InfModularClipBigPart"
+     ],
+     "screened": 100,
+     "slot": "primary",
+     "verified": 4,
+     "weapon": "/Lotus/Weapons/SolarisUnited/Primary/LotusModularPrimaryShotgun"
+    },
+    "secondary": {
+     "disposition": 1.2,
+     "kpm": 12.663,
+     "mods": [
+      "结霜侵蚀",
+      "瘟疫手枪",
+      "火焰装填 Prime",
+      "敏锐手枪",
+      "半自动手枪炮轰",
+      "弱点专精 Prime",
+      "手枪元素师",
+      "黄蜂螫刺"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Catchmoon",
+       "nameZh": "捕月",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelAPart"
+      },
+      {
+       "nameEn": "Gibber",
+       "nameZh": "碎语",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Handle/SUModularSecondaryHandleDPart"
+      },
+      {
+       "nameEn": "Macro Thymoid",
+       "nameZh": "巨匣 抑脓",
+       "path": "/Lotus/Weapons/Infested/Pistols/InfKitGun/Clips/InfClipBig/InfModularClipBigCritStatPart"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelAPart",
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Handle/SUModularSecondaryHandleDPart",
+      "/Lotus/Weapons/Infested/Pistols/InfKitGun/Clips/InfClipBig/InfModularClipBigCritStatPart"
+     ],
+     "screened": 100,
+     "slot": "secondary",
+     "verified": 5,
+     "weapon": "/Lotus/Weapons/SolarisUnited/Secondary/LotusModularSecondaryShotgun"
+    }
+   },
+   "nameEn": "Catchmoon",
+   "nameZh": "捕月"
+  },
+  "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelBPart": {
+   "candidates": {
+    "primary": {
+     "disposition": 1.2,
+     "kpm": 8.0,
+     "mods": [
+      "重口径",
+      "敏锐主武",
+      "低温弹头 Prime",
+      "致命火力",
+      "铝热焊弹",
+      "弱点感应",
+      "卑劣加速",
+      "膛线"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Tombfinger",
+       "nameZh": "墓指",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelBPart"
+      },
+      {
+       "nameEn": "Tremor",
+       "nameZh": "震颤",
+       "path": "/Lotus/Weapons/SolarisUnited/Primary/SUModularPrimarySet1/Handles/SUModularPrimaryHandleDPart"
+      },
+      {
+       "nameEn": "Splat",
+       "nameZh": "溅击",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Clip/SUModularCritIICapIClipPart"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelBPart",
+      "/Lotus/Weapons/SolarisUnited/Primary/SUModularPrimarySet1/Handles/SUModularPrimaryHandleDPart",
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Clip/SUModularCritIICapIClipPart"
+     ],
+     "screened": 100,
+     "slot": "primary",
+     "verified": 4,
+     "weapon": "/Lotus/Weapons/SolarisUnited/Primary/LotusModularPrimarySniper"
+    },
+    "secondary": {
+     "disposition": 1.2,
+     "kpm": 7.546904,
+     "mods": [
+      "瘟疫手枪",
+      "结霜侵蚀",
+      "火焰装填 Prime",
+      "敏锐手枪",
+      "半自动手枪炮轰",
+      "弱点专精 Prime",
+      "灼痕焦点",
+      "黄蜂螫刺"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Tombfinger",
+       "nameZh": "墓指",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelBPart"
+      },
+      {
+       "nameEn": "Lovetap",
+       "nameZh": "爱击",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Handle/SUModularSecondaryHandleBPart"
+      },
+      {
+       "nameEn": "Macro Thymoid",
+       "nameZh": "巨匣 抑脓",
+       "path": "/Lotus/Weapons/Infested/Pistols/InfKitGun/Clips/InfClipBig/InfModularClipBigCritStatPart"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelBPart",
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Handle/SUModularSecondaryHandleBPart",
+      "/Lotus/Weapons/Infested/Pistols/InfKitGun/Clips/InfClipBig/InfModularClipBigCritStatPart"
+     ],
+     "screened": 100,
+     "slot": "secondary",
+     "verified": 5,
+     "weapon": "/Lotus/Weapons/SolarisUnited/Secondary/LotusModularSecondary"
+    }
+   },
+   "nameEn": "Tombfinger",
+   "nameZh": "墓指"
+  },
+  "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelCPart": {
+   "candidates": {
+    "primary": {
+     "disposition": 1.2,
+     "kpm": 12.358904,
+     "mods": [
+      "重口径",
+      "敏锐主武",
+      "低温弹头 Prime",
+      "致命火力",
+      "铝热焊弹",
+      "弱点感应",
+      "卑劣加速",
+      "膛线"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Rattleguts",
+       "nameZh": "响胆",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelCPart"
+      },
+      {
+       "nameEn": "Tremor",
+       "nameZh": "震颤",
+       "path": "/Lotus/Weapons/SolarisUnited/Primary/SUModularPrimarySet1/Handles/SUModularPrimaryHandleDPart"
+      },
+      {
+       "nameEn": "Splat",
+       "nameZh": "溅击",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Clip/SUModularCritIICapIClipPart"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelCPart",
+      "/Lotus/Weapons/SolarisUnited/Primary/SUModularPrimarySet1/Handles/SUModularPrimaryHandleDPart",
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Clip/SUModularCritIICapIClipPart"
+     ],
+     "screened": 100,
+     "slot": "primary",
+     "verified": 4,
+     "weapon": "/Lotus/Weapons/SolarisUnited/Primary/LotusModularPrimary"
+    },
+    "secondary": {
+     "disposition": 1.2,
+     "kpm": 11.287832,
+     "mods": [
+      "瘟疫手枪",
+      "结霜侵蚀",
+      "火焰装填 Prime",
+      "敏锐手枪",
+      "黄蜂螫刺",
+      "乏能迅敏",
+      "弱点专精 Prime",
+      "重装火力"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Rattleguts",
+       "nameZh": "响胆",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelCPart"
+      },
+      {
+       "nameEn": "Ulnaris",
+       "nameZh": "尺骨",
+       "path": "/Lotus/Weapons/Infested/Pistols/InfKitGun/Handles/InfSecondaryHandle/InfModularSecondaryHandlePart"
+      },
+      {
+       "nameEn": "Macro Thymoid",
+       "nameZh": "巨匣 抑脓",
+       "path": "/Lotus/Weapons/Infested/Pistols/InfKitGun/Clips/InfClipBig/InfModularClipBigCritStatPart"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelCPart",
+      "/Lotus/Weapons/Infested/Pistols/InfKitGun/Handles/InfSecondaryHandle/InfModularSecondaryHandlePart",
+      "/Lotus/Weapons/Infested/Pistols/InfKitGun/Clips/InfClipBig/InfModularClipBigCritStatPart"
+     ],
+     "screened": 100,
+     "slot": "secondary",
+     "verified": 5,
+     "weapon": "/Lotus/Weapons/SolarisUnited/Secondary/LotusModularSecondary"
+    }
+   },
+   "nameEn": "Rattleguts",
+   "nameZh": "响胆"
+  },
+  "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelDPart": {
+   "candidates": {
+    "primary": {
+     "disposition": 1.2,
+     "kpm": 14.705758,
+     "mods": [
+      "重口径",
+      "敏锐主武",
+      "低温弹头 Prime",
+      "致命火力",
+      "铝热焊弹",
+      "弱点感应",
+      "卑劣加速",
+      "膛线"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Gaze",
+       "nameZh": "凝目",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelDPart"
+      },
+      {
+       "nameEn": "Tremor",
+       "nameZh": "震颤",
+       "path": "/Lotus/Weapons/SolarisUnited/Primary/SUModularPrimarySet1/Handles/SUModularPrimaryHandleDPart"
+      },
+      {
+       "nameEn": "Killstream",
+       "nameZh": "连杀",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Clip/SUModularCritIIReloadIClipPart"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelDPart",
+      "/Lotus/Weapons/SolarisUnited/Primary/SUModularPrimarySet1/Handles/SUModularPrimaryHandleDPart",
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Clip/SUModularCritIIReloadIClipPart"
+     ],
+     "screened": 100,
+     "slot": "primary",
+     "verified": 4,
+     "weapon": "/Lotus/Weapons/SolarisUnited/Primary/LotusModularPrimaryBeam"
+    },
+    "secondary": {
+     "disposition": 1.2,
+     "kpm": 14.723789,
+     "mods": [
+      "瘟疫手枪",
+      "结霜侵蚀",
+      "火焰装填 Prime",
+      "敏锐手枪",
+      "黄蜂螫刺",
+      "弱点专精 Prime",
+      "乏能迅敏",
+      "重装火力"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Gaze",
+       "nameZh": "凝目",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelDPart"
+      },
+      {
+       "nameEn": "Haymaker",
+       "nameZh": "重拳",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Handle/SUModularSecondaryHandleCPart"
+      },
+      {
+       "nameEn": "Splat",
+       "nameZh": "溅击",
+       "path": "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Clip/SUModularCritIICapIClipPart"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Barrel/SUModularSecondaryBarrelDPart",
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Handle/SUModularSecondaryHandleCPart",
+      "/Lotus/Weapons/SolarisUnited/Secondary/SUModularSecondarySet1/Clip/SUModularCritIICapIClipPart"
+     ],
+     "screened": 100,
+     "slot": "secondary",
+     "verified": 4,
+     "weapon": "/Lotus/Weapons/SolarisUnited/Secondary/LotusModularSecondaryBeam"
+    }
+   },
+   "nameEn": "Gaze",
+   "nameZh": "凝目"
+  }
+ },
+ "method": {
+  "screen": "seed build x every assembly",
+  "verified": 4
+ },
+ "schemaVersion": 2,
+ "target": {
+  "enemy": "/Lotus/Types/Enemies/Duviri/Avatars/DuviriMeleeAvatar",
+  "level": 170,
+  "metric": "killsPerMinute",
+  "profile": "fast",
+  "steelPath": true,
+  "weakpointRate": 0.5
+ },
+ "zaw": {
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipFive": {
+   "candidates": {
+    "melee": {
+     "disposition": 1.2,
+     "kpm": 15.673756,
+     "mods": [
+      "剑风 Prime",
+      "蚀骨寒霜",
+      "热病打击 Prime",
+      "压迫点 Prime",
+      "异况超量",
+      "爆裂刀刃",
+      "狂暴 Prime",
+      "励磁加速"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Dehtat",
+       "nameZh": "铁花",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipFive"
+      },
+      {
+       "nameEn": "Seekalla",
+       "nameZh": "希卡拉",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour"
+      },
+      {
+       "nameEn": "Ekwana II Jai",
+       "nameZh": "厄克瓦纳 II ·贾依",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIStatusII"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipFive",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIStatusII"
+     ],
+     "screened": 160,
+     "slot": "melee",
+     "verified": 4,
+     "weapon": "/Lotus/Weapons/Ostron/Melee/LotusModularWeapon"
+    }
+   },
+   "nameEn": "Dehtat",
+   "nameZh": "铁花"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipFour": {
+   "candidates": {
+    "melee": {
+     "disposition": 1.2,
+     "kpm": 13.54476,
+     "mods": [
+      "剑风 Prime",
+      "蚀骨寒霜",
+      "压迫点 Prime",
+      "热病打击 Prime",
+      "异况超量",
+      "狂暴 Prime",
+      "爆裂刀刃",
+      "励磁加速"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Cyath",
+       "nameZh": "镰刃",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipFour"
+      },
+      {
+       "nameEn": "Seekalla",
+       "nameZh": "希卡拉",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour"
+      },
+      {
+       "nameEn": "Ekwana II Jai",
+       "nameZh": "厄克瓦纳 II ·贾依",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIStatusII"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipFour",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIStatusII"
+     ],
+     "screened": 160,
+     "slot": "melee",
+     "verified": 5,
+     "weapon": "/Lotus/Weapons/Ostron/Melee/LotusModularWeapon"
+    }
+   },
+   "nameEn": "Cyath",
+   "nameZh": "镰刃"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipOne": {
+   "candidates": {
+    "melee": {
+     "disposition": 1.2,
+     "kpm": 18.726903,
+     "mods": [
+      "剑风 Prime",
+      "蚀骨寒霜",
+      "热病打击 Prime",
+      "异况超量",
+      "压迫点 Prime",
+      "爆裂刀刃",
+      "狂暴 Prime",
+      "创口溃烂"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Balla",
+       "nameZh": "舞刺",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipOne"
+      },
+      {
+       "nameEn": "Seekalla",
+       "nameZh": "希卡拉",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour"
+      },
+      {
+       "nameEn": "Ekwana Jai II",
+       "nameZh": "厄克瓦纳·贾依 II",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIIStatusI"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipOne",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIIStatusI"
+     ],
+     "screened": 160,
+     "slot": "melee",
+     "verified": 5,
+     "weapon": "/Lotus/Weapons/Ostron/Melee/LotusModularWeapon"
+    }
+   },
+   "nameEn": "Balla",
+   "nameZh": "舞刺"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipSix": {
+   "candidates": {
+    "melee": {
+     "disposition": 1.2,
+     "kpm": 12.556338,
+     "mods": [
+      "剑风 Prime",
+      "热病打击 Prime",
+      "压迫点 Prime",
+      "蚀骨寒霜",
+      "异况超量",
+      "爆裂刀刃",
+      "狂暴 Prime",
+      "急进猛突"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Kronsh",
+       "nameZh": "碎骨",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipSix"
+      },
+      {
+       "nameEn": "Seekalla",
+       "nameZh": "希卡拉",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour"
+      },
+      {
+       "nameEn": "Ekwana Jai II",
+       "nameZh": "厄克瓦纳·贾依 II",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIIStatusI"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipSix",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIIStatusI"
+     ],
+     "screened": 160,
+     "slot": "melee",
+     "verified": 5,
+     "weapon": "/Lotus/Weapons/Ostron/Melee/LotusModularWeapon"
+    }
+   },
+   "nameEn": "Kronsh",
+   "nameZh": "碎骨"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipThree": {
+   "candidates": {
+    "melee": {
+     "disposition": 1.2,
+     "kpm": 13.897246,
+     "mods": [
+      "剑风 Prime",
+      "蚀骨寒霜",
+      "热病打击 Prime",
+      "异况超量",
+      "压迫点 Prime",
+      "狂暴 Prime",
+      "爆裂刀刃",
+      "创口溃烂"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Mewan",
+       "nameZh": "苏斫",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipThree"
+      },
+      {
+       "nameEn": "Peye",
+       "nameZh": "佩耶",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleOne"
+      },
+      {
+       "nameEn": "Ekwana Jai II",
+       "nameZh": "厄克瓦纳·贾依 II",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIIStatusI"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipThree",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleOne",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIIStatusI"
+     ],
+     "screened": 160,
+     "slot": "melee",
+     "verified": 5,
+     "weapon": "/Lotus/Weapons/Ostron/Melee/LotusModularWeapon"
+    }
+   },
+   "nameEn": "Mewan",
+   "nameZh": "苏斫"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipTwo": {
+   "candidates": {
+    "melee": {
+     "disposition": 1.2,
+     "kpm": 17.015502,
+     "mods": [
+      "剑风 Prime",
+      "蚀骨寒霜",
+      "热病打击 Prime",
+      "压迫点 Prime",
+      "异况超量",
+      "爆裂刀刃",
+      "狂暴 Prime",
+      "创口溃烂"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Ooltha",
+       "nameZh": "棍击",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipTwo"
+      },
+      {
+       "nameEn": "Seekalla",
+       "nameZh": "希卡拉",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour"
+      },
+      {
+       "nameEn": "Ekwana II Jai",
+       "nameZh": "厄克瓦纳 II ·贾依",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIStatusII"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipTwo",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIStatusII"
+     ],
+     "screened": 160,
+     "slot": "melee",
+     "verified": 5,
+     "weapon": "/Lotus/Weapons/Ostron/Melee/LotusModularWeapon"
+    }
+   },
+   "nameEn": "Ooltha",
+   "nameZh": "棍击"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipEleven": {
+   "candidates": {
+    "melee": {
+     "disposition": 1.2,
+     "kpm": 16.824927,
+     "mods": [
+      "剑风 Prime",
+      "蚀骨寒霜",
+      "热病打击 Prime",
+      "压迫点 Prime",
+      "异况超量",
+      "狂暴 Prime",
+      "爆裂刀刃",
+      "创口溃烂"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Dokrahm",
+       "nameZh": "重割",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipEleven"
+      },
+      {
+       "nameEn": "Seekalla",
+       "nameZh": "希卡拉",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour"
+      },
+      {
+       "nameEn": "Ekwana Jai II",
+       "nameZh": "厄克瓦纳·贾依 II",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIIStatusI"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipEleven",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIIStatusI"
+     ],
+     "screened": 160,
+     "slot": "melee",
+     "verified": 5,
+     "weapon": "/Lotus/Weapons/Ostron/Melee/LotusModularWeapon"
+    }
+   },
+   "nameEn": "Dokrahm",
+   "nameZh": "重割"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipNine": {
+   "candidates": {
+    "melee": {
+     "disposition": 1.2,
+     "kpm": 18.089646,
+     "mods": [
+      "剑风 Prime",
+      "蚀骨寒霜",
+      "热病打击 Prime",
+      "压迫点 Prime",
+      "异况超量",
+      "狂暴 Prime",
+      "急进猛突",
+      "爆裂刀刃"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Sepfahn",
+       "nameZh": " sep",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipNine"
+      },
+      {
+       "nameEn": "Seekalla",
+       "nameZh": "希卡拉",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour"
+      },
+      {
+       "nameEn": "Ekwana Jai II",
+       "nameZh": "厄克瓦纳·贾依 II",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIIStatusI"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipNine",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIIStatusI"
+     ],
+     "screened": 160,
+     "slot": "melee",
+     "verified": 5,
+     "weapon": "/Lotus/Weapons/Ostron/Melee/LotusModularWeapon"
+    }
+   },
+   "nameEn": "Sepfahn",
+   "nameZh": " sep"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipTen": {
+   "candidates": {
+    "melee": {
+     "disposition": 1.2,
+     "kpm": 11.780082,
+     "mods": [
+      "剑风 Prime",
+      "蚀骨寒霜",
+      "压迫点 Prime",
+      "热病打击 Prime",
+      "异况超量",
+      "狂暴 Prime",
+      "励磁加速",
+      "爆裂刀刃"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Rabvee",
+       "nameZh": "锤锋",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipTen"
+      },
+      {
+       "nameEn": "Peye",
+       "nameZh": "佩耶",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleOne"
+      },
+      {
+       "nameEn": "Ekwana II Jai",
+       "nameZh": "厄克瓦纳 II ·贾依",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIStatusII"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipTen",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleOne",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIStatusII"
+     ],
+     "screened": 160,
+     "slot": "melee",
+     "verified": 5,
+     "weapon": "/Lotus/Weapons/Ostron/Melee/LotusModularWeapon"
+    }
+   },
+   "nameEn": "Rabvee",
+   "nameZh": "锤锋"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipOne": {
+   "candidates": {
+    "melee": {
+     "disposition": 1.2,
+     "kpm": 18.522601,
+     "mods": [
+      "剑风 Prime",
+      "伏打电能",
+      "异况超量",
+      "压迫点 Prime",
+      "狂暴 Prime",
+      "创口溃烂",
+      "热病打击 Prime",
+      "励磁加速"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Plague Kripath",
+       "nameZh": "瘟疫克锐派",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipOne"
+      },
+      {
+       "nameEn": "Seekalla",
+       "nameZh": "希卡拉",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour"
+      },
+      {
+       "nameEn": "Ekwana Jai II",
+       "nameZh": "厄克瓦纳·贾依 II",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIIStatusI"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipOne",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIIStatusI"
+     ],
+     "screened": 160,
+     "slot": "melee",
+     "verified": 4,
+     "weapon": "/Lotus/Weapons/Ostron/Melee/LotusModularWeapon"
+    }
+   },
+   "nameEn": "Plague Kripath",
+   "nameZh": "瘟疫克锐派"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipTwo": {
+   "candidates": {
+    "melee": {
+     "disposition": 1.2,
+     "kpm": 21.020495,
+     "mods": [
+      "剑风 Prime",
+      "伏打电能",
+      "压迫点 Prime",
+      "创口溃烂",
+      "狂暴 Prime",
+      "异况超量",
+      "热病打击 Prime",
+      "励磁加速"
+     ],
+     "partNames": [
+      {
+       "nameEn": "Plague Keewar",
+       "nameZh": "瘟疫克瓦尔",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipTwo"
+      },
+      {
+       "nameEn": "Seekalla",
+       "nameZh": "希卡拉",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour"
+      },
+      {
+       "nameEn": "Ekwana Jai II",
+       "nameZh": "厄克瓦纳·贾依 II",
+       "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIIStatusI"
+      }
+     ],
+     "parts": [
+      "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipTwo",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour",
+      "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIIStatusI"
+     ],
+     "screened": 160,
+     "slot": "melee",
+     "verified": 5,
+     "weapon": "/Lotus/Weapons/Ostron/Melee/LotusModularWeapon"
+    }
+   },
+   "nameEn": "Plague Keewar",
+   "nameZh": "瘟疫克瓦尔"
+  }
+ }
+}

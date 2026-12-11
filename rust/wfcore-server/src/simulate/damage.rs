@@ -41,6 +41,8 @@ pub(super) fn panel(fields: &ModdedFields, core: &Core, types: &Types, innate_ca
     numbers!(crit_chance, fire_rate, reload_time, combo_extra_chance, combo_miss_chance, transform_time_scale,
         weakpoint_crit_chance_bonus, weakpoint_crit_chance_relative, base_crit_chance, victim_full_crit_chance,
         cold_stack_damage, throw_damage_bonus);
+    if fields.mercy_weakpoint_damage > 0.0 { fields!(mercy_weakpoint_damage); }
+    if fields.weakpoint_void_proc_seconds > 0.0 { fields!(weakpoint_void_proc_seconds); }
     maps!(proc_duration_types, proc_max_stacks, faction_damage_multipliers, independent_proc_chances,
         dot_elemental_multipliers, innate_damage_types, native_forced_procs);
     out.insert("damage_types".into(), types_json(types, &core.damage_types));

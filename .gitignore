@@ -1,4 +1,8 @@
-/data/
+/data/*
+!/data/source-lock.json
+!/data/export/
+/data/export/*
+!/data/export/45.0.2/
 /native/wfcore/target/
 /vendor/wfarsenal/wfcore.so
 /vendor/wfarsenal/wfcore.pyd

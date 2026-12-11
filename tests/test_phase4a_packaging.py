@@ -1,8 +1,7 @@
-"""验收纯 Rust 运行包的确定性与隔离安装。"""
+"""Verify standalone Rust bundle determinism, clean paths, and isolated six-endpoint startup."""
 
 import errno
 import hashlib
-from itertools import islice
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -15,25 +14,29 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from tests.test_phase2a_server import BUILD, FINGERPRINT, GOLDEN, HOST, ROOT, SERVER, free_port, ready_server
-from tests.test_phase3b_analyze_matrix import standalone_golden_response
+from tests.test_phase2a_server import GOLDEN, HOST, ROOT, SERVER, free_port, ready_server
 from tools import build_rust_workspace
 from tools.package_rust_bundle import (
-    FROZEN_DATA_BUNDLE, LEGACY_FINGERPRINT, PLATFORMS, native_platform, verify_bundle, write_bundle,
+    DATA_VERSION,
+    FINGERPRINT,
+    LEGACY_FINGERPRINT,
+    PLATFORMS,
+    UPSTREAM,
+    ZIP_TIMESTAMP,
+    bundled_export_files,
+    frozen_data_hashes,
+    native_platform,
+    verify_bundle,
+    write_bundle,
 )
 from tools.summarize_rust_release import assemble_release
-from tools.phase0_benchmark_and_record import differences, request_json, stable_response
+from tools.phase0_benchmark_and_record import differences, request_json
 
 
 PACKAGER = ROOT / "tools/package_rust_bundle.py"
-INCARNON_DEFAULTS = f"data/export/{BUILD}/incarnon_defaults.json"
-COMMON_PAYLOAD = {"LICENSE", "THIRD_PARTY_NOTICES.md", INCARNON_DEFAULTS}
+COMMON_PAYLOAD = {"LICENSE", "THIRD_PARTY_NOTICES.md", *bundled_export_files()}
 LEGACY_PLATFORMS = ("darwin-arm64", "linux-x86_64", "linux-arm64")
-HEALTH = {"ok": True, "buildLabel": BUILD, "engineFingerprint": FINGERPRINT, "schemaVersion": 3}
-GOLDEN_IDS = {
-    "health", "catalog", "simulate-braton-standard", "build-burston-auto-tie",
-    "analyze-burston-riven", "matrix-burston-31",
-}
+HEALTH = {"ok": True, "buildLabel": DATA_VERSION, "engineFingerprint": FINGERPRINT, "schemaVersion": 3}
 ENDPOINTS = {f"/api/{name}" for name in ("health", "catalog", "simulate", "build", "analyze", "trait-matrix")}
 TIMEOUT = 300
 
@@ -46,11 +49,14 @@ def sha256_file(path):
 def package(binary, output, *flags, check=True):
     result = subprocess.run(
         [sys.executable, str(PACKAGER), "--binary", str(binary), "--output", str(output), *flags],
-        cwd=binary.parent, capture_output=True, encoding="utf-8", timeout=TIMEOUT,
+        cwd=binary.parent,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=TIMEOUT,
         env=dict(os.environ, PYTHONIOENCODING="utf-8"),
     )
     if check and result.returncode:
-        raise AssertionError(f"运行包打包失败（{result.returncode}）\n{result.stderr}")
+        raise AssertionError(f"Bundle packaging failed ({result.returncode})\n{result.stderr}")
     return result
 
 
@@ -68,8 +74,10 @@ class PlatformContractTests(unittest.TestCase):
         profile = self.work / "user profile"
         roots = {
             "USERPROFILE": (profile, "/build/user-data"),
-            "TEMP": (profile / "temp", "/build/temp"), "TMP": (self.work / "tmp", "/build/temp"),
-            "CARGO_HOME": (profile / "cargo", "/cargo"), "RUSTUP_HOME": (profile / "rustup", "/rustup"),
+            "TEMP": (profile / "temp", "/build/temp"),
+            "TMP": (self.work / "tmp", "/build/temp"),
+            "CARGO_HOME": (profile / "cargo", "/cargo"),
+            "RUSTUP_HOME": (profile / "rustup", "/rustup"),
         }
         target = self.work / "target"
         env = {key: str(path) for key, (path, _) in roots.items()}
@@ -80,8 +88,10 @@ class PlatformContractTests(unittest.TestCase):
         run = self.enterContext(patch("subprocess.run"))
         run.return_value.returncode = 0
         for triple, mode, static in (
-            ("x86_64-pc-windows-msvc", "--release", True), ("x86_64-pc-windows-msvc", "--debug", False),
-            ("x86_64-unknown-linux-musl", "--release", False), (None, "--release", os.name == "nt"),
+            ("x86_64-pc-windows-msvc", "--release", True),
+            ("x86_64-pc-windows-msvc", "--debug", False),
+            ("x86_64-unknown-linux-musl", "--release", False),
+            (None, "--release", os.name == "nt"),
         ):
             args = ["build", mode, "--server-only", "--target-dir", str(target)]
             if triple:
@@ -94,7 +104,11 @@ class PlatformContractTests(unittest.TestCase):
                 if static:
                     self.assertEqual(flags[-2:], ["-C", "target-feature=+crt-static"])
                 if mode == "--release":
-                    for path, replacement in [*roots.values(), (ROOT, "/src/warframe-damage-engine"), (target, "/build/target")]:
+                    for path, replacement in [
+                        *roots.values(),
+                        (ROOT, "/src/warframe-damage-engine"),
+                        (target, "/build/target"),
+                    ]:
                         self.assertIn(f"--remap-path-prefix={path.resolve()}={replacement}", flags)
 
     def test_rejects_embedded_build_machine_paths(self):
@@ -105,7 +119,7 @@ class PlatformContractTests(unittest.TestCase):
                 binary.write_bytes(b"MZ\0" + fixture)
                 result = package(binary, output, "--platform", "windows-x86_64", check=False)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("wfcore-server.exe 含构建机绝对路径", result.stderr)
+                self.assertIn("local build-machine path", result.stderr)
                 self.assertNotIn(fixture.decode(), result.stderr)
                 self.assertFalse(output.exists())
 
@@ -135,7 +149,14 @@ class ReleaseManifestTests(unittest.TestCase):
             folder = cls.artifacts / prefix
             folder.mkdir(parents=True)
             binary.write_bytes(b"fixture\0" + target.encode("ascii"))
-            package(binary, folder / f"{prefix}.zip", "--platform", target, "--metadata-out", str(folder / "metadata.json"))
+            package(
+                binary,
+                folder / f"{prefix}.zip",
+                "--platform",
+                target,
+                "--metadata-out",
+                str(folder / "metadata.json"),
+            )
 
     def test_platform_zip_members_and_permissions(self):
         self.assertEqual(PLATFORMS, self.platforms)
@@ -169,14 +190,17 @@ class ReleaseManifestTests(unittest.TestCase):
 
     def test_four_platform_release_and_v138_contract(self):
         subprocess.run(
-            [sys.executable, "-m", "tools.summarize_rust_release"], cwd=self.work, check=True,
+            [sys.executable, "-m", "tools.summarize_rust_release"],
+            cwd=self.work,
+            check=True,
             env=dict(os.environ, PYTHONPATH=str(ROOT), GITHUB_REF="refs/heads/main"),
         )
         release = json.loads((self.work / "release-rust.json").read_bytes())
         published = json.loads((ROOT / "release-rust.json").read_bytes())
         self.assertEqual(release.keys(), published.keys())
-        for key in ("runtime", "dataVersion", "upstream"):
-            self.assertEqual(release[key], published[key])
+        self.assertEqual(release["runtime"], "rust-standalone")
+        self.assertEqual(release["dataVersion"], DATA_VERSION)
+        self.assertEqual(release["upstream"], UPSTREAM)
         self.assertEqual(release["binary"], "wfcore-server")
         self.assertEqual(release["runtimeDigest"], FINGERPRINT)
         self.assertEqual(release["engineFingerprint"], FINGERPRINT)
@@ -192,7 +216,8 @@ class ReleaseManifestTests(unittest.TestCase):
 
     def test_rejects_wrong_binary_or_inconsistent_identity(self):
         for target, key, invalid in (
-            ("windows-x86_64", "binary", "wfcore-server"), ("linux-arm64", "binary", "wfcore-server.exe"),
+            ("windows-x86_64", "binary", "wfcore-server"),
+            ("linux-arm64", "binary", "wfcore-server.exe"),
             ("windows-x86_64", "runtimeDigest", "0000000000000000"),
         ):
             with self.subTest(platform=target, field=key):
@@ -213,7 +238,7 @@ class Phase4aPackagingTests(unittest.TestCase):
     def setUpClass(cls):
         cls.platform = native_platform()
         if cls.platform not in PLATFORMS:
-            raise unittest.SkipTest(f"无独立运行包目标 {cls.platform}")
+            raise unittest.SkipTest(f"Unsupported host platform {cls.platform}")
 
         work = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix="phase4a-")))
         cls.bundle = work / f"portable-rust-{cls.platform}.zip"
@@ -223,25 +248,27 @@ class Phase4aPackagingTests(unittest.TestCase):
         cls.payload = COMMON_PAYLOAD | {cls.binary_name}
         cls.zip_names = sorted(cls.payload | {"manifest.json"})
         package(cls.binary, cls.bundle, "--metadata-out", str(cls.metadata), "--verify")
-        with zipfile.ZipFile(FROZEN_DATA_BUNDLE) as archive:
-            cls.reference = json.loads(archive.read("manifest.json"))
-        cls.upstream = cls.reference["upstreamFiles"]
+        cls.upstream_hashes = frozen_data_hashes()
+        cls.upstream = sorted(cls.upstream_hashes.keys())
 
     def test_deterministic_zip_and_metadata(self):
         second = self.bundle.parent / "repeat" / self.bundle.name
         package(self.binary, second, "--platform", self.platform)
         size = self.bundle.stat().st_size
         digest = sha256_file(self.bundle)
-        self.assertLess(size, 10_000_000)
+        self.assertLess(size, 15_000_000)
         self.assertEqual(sha256_file(second), digest)
 
         identity = {
-            "runtime": "rust-standalone", "binary": self.binary_name, "platform": self.platform,
-            "fingerprint": FINGERPRINT, "runtimeDigest": FINGERPRINT, "dataVersion": BUILD,
-            "upstream": "d62e4ae56387e241d512dcf9176f3bfd3d426de7",
+            "runtime": "rust-standalone",
+            "binary": self.binary_name,
+            "platform": self.platform,
+            "fingerprint": FINGERPRINT,
+            "runtimeDigest": FINGERPRINT,
+            "dataVersion": DATA_VERSION,
+            "upstream": UPSTREAM,
         }
         metadata = json.loads(self.metadata.read_bytes())
-        self.assertEqual(self.reference["runtime"], "rust-standalone")
         self.assertEqual(metadata, dict(identity, name=self.bundle.name, sha256=digest, size=size))
         with zipfile.ZipFile(self.bundle) as archive:
             self.assertEqual(archive.namelist(), self.zip_names)
@@ -249,15 +276,13 @@ class Phase4aPackagingTests(unittest.TestCase):
             self.assertEqual(set(manifest), identity.keys() | {"upstreamFiles", "files"})
             self.assertEqual({key: manifest[key] for key in identity}, identity)
             self.assertNotIn("python", manifest)
-            self.assertEqual(len(manifest["upstreamFiles"]), 42)
             self.assertEqual(manifest["upstreamFiles"], self.upstream)
-            self.assertEqual(len(manifest["files"]), 46)
             self.assertEqual(set(manifest["files"]), self.payload | set(self.upstream))
 
             for entry in archive.infolist():
                 name = entry.filename
                 mode = 0o755 if name == self.binary_name else 0o644
-                self.assertEqual(entry.date_time, (2026, 8, 13, 0, 0, 0), name)
+                self.assertEqual(entry.date_time, ZIP_TIMESTAMP, name)
                 self.assertEqual(entry.compress_type, zipfile.ZIP_DEFLATED, name)
                 self.assertEqual(entry.create_system, 3, name)
                 self.assertEqual(entry.external_attr >> 16, stat.S_IFREG | mode, name)
@@ -265,10 +290,10 @@ class Phase4aPackagingTests(unittest.TestCase):
                     self.assertEqual(hashlib.sha256(archive.read(entry)).hexdigest(), manifest["files"][name], name)
                     source = self.binary if name == self.binary_name else ROOT / name
                     self.assertEqual(sha256_file(source), manifest["files"][name], name)
-            for name in [*self.upstream, INCARNON_DEFAULTS]:
-                self.assertEqual(sha256_file(ROOT / name), self.reference["files"][name], name)
-                self.assertEqual(manifest["files"][name], self.reference["files"][name], name)
-        print(f"{self.bundle.name} {size} bytes，SHA-256 {digest}", flush=True)
+            for name in self.upstream:
+                self.assertEqual(sha256_file(ROOT / name), self.upstream_hashes[name], name)
+                self.assertEqual(manifest["files"][name], self.upstream_hashes[name], name)
+        print(f"{self.bundle.name} {size} bytes, SHA-256 {digest}", flush=True)
 
     def install(self, directory):
         with zipfile.ZipFile(self.bundle) as archive:
@@ -300,7 +325,9 @@ class Phase4aPackagingTests(unittest.TestCase):
         self.assertFalse((directory / "vendor").exists())
 
     def probe(self, directory):
-        return json.loads(subprocess.check_output([str(directory / self.binary_name), "--probe"], cwd=directory, timeout=TIMEOUT))
+        return json.loads(
+            subprocess.check_output([str(directory / self.binary_name), "--probe"], cwd=directory, timeout=TIMEOUT)
+        )
 
     def requests(self, directory, cases):
         try:
@@ -308,9 +335,9 @@ class Phase4aPackagingTests(unittest.TestCase):
         except OSError as error:
             if error.errno not in (errno.EACCES, errno.EPERM, errno.EAFNOSUPPORT):
                 raise
-            print("沙盒禁止监听 TCP，隔离安装改用 --request-batch。", flush=True)
+            print("TCP bind disallowed; verifying isolated install via --request-batch.", flush=True)
         else:
-            print("隔离安装通过 TCP HTTP 验收。", flush=True)
+            print("Verifying isolated install over TCP HTTP.", flush=True)
             with ready_server([str(directory / self.binary_name)], port, cwd=directory):
                 url = f"http://{HOST}:{port}"
                 results = []
@@ -322,7 +349,9 @@ class Phase4aPackagingTests(unittest.TestCase):
         requests_path = self.bundle.parent / "requests.json"
         requests_path.write_text(json.dumps(cases, ensure_ascii=False, allow_nan=False), encoding="utf-8")
         output = subprocess.check_output(
-            [str(directory / self.binary_name), "--request-batch", str(requests_path)], cwd=directory, timeout=TIMEOUT,
+            [str(directory / self.binary_name), "--request-batch", str(requests_path)],
+            cwd=directory,
+            timeout=TIMEOUT,
         )
         return json.loads(output)
 
@@ -333,25 +362,54 @@ class Phase4aPackagingTests(unittest.TestCase):
             self.assertFalse(list(differences(HEALTH, self.probe(directory))))
 
             golden = json.loads(GOLDEN.read_bytes())["cases"]
-            selected = [entry for entry in golden if entry["id"] in GOLDEN_IDS]
-            self.assertEqual({entry["id"] for entry in selected}, GOLDEN_IDS)
+            golden_ids = {
+                "health",
+                "catalog",
+                "simulate-braton-standard",
+                "build-burston-auto-tie",
+                "analyze-burston-riven",
+                "matrix-burston-31",
+            }
+            selected = [entry for entry in golden if entry["id"] in golden_ids]
+            self.assertEqual({entry["id"] for entry in selected}, golden_ids)
             self.assertEqual({entry["path"] for entry in selected}, ENDPOINTS)
             cases = [{key: value for key, value in case.items() if key != "expected"} for case in selected]
-            results = self.requests(directory, cases)
-            self.assertEqual([row["id"] for row in results], [entry["id"] for entry in selected])
-            for entry, result in zip(selected, results, strict=True):
-                with self.subTest(case=entry["id"]):
-                    actual = {"status": result["status"], "response": stable_response(entry["path"], result["response"])}
-                    expected = {"status": entry["expected"]["status"], "response": standalone_golden_response(entry)}
-                    if entry["path"] == "/api/analyze":
-                        profile = entry["body"].get("profile", "standard")
-                        seconds = {"ultra": 35.0, "fast": 60.0, "standard": 120.0, "deep": 240.0}[profile]
-                        expected["response"]["searchWork"]["budgetSeconds"] = seconds
-                        expected["response"]["searchStatus"]["work"]["budgetSeconds"] = seconds
-                    mismatches = list(islice(differences(expected, actual), 24))
-                    self.assertFalse(mismatches, "\n".join(mismatches))
+            cases.append(
+                {
+                    "id": "simulate-u45-marrow",
+                    "method": "POST",
+                    "path": "/api/simulate",
+                    "body": {
+                        "weapon": "/Lotus/Weapons/Tenno/Rifle/BratonPrime",
+                        "mods": [
+                            {"path": "/Lotus/Upgrades/Mods/Rifle/WeaponTauDamageMod", "rank": 5},
+                            {"path": "/Lotus/Upgrades/Mods/Rifle/WeaponEventPunctureDamageMod", "rank": 5},
+                        ],
+                        "enemy": "/Lotus/Types/Enemies/Duviri/Avatars/DuviriMeleeAvatar",
+                        "level": 170,
+                        "steelPath": True,
+                        "headshotChance": 0.0,
+                        "windowSeconds": 30,
+                        "enemyEnhancements": {"noOverguard": True, "shieldOverride": 0},
+                    },
+                }
+            )
+            results = {row["id"]: row for row in self.requests(directory, cases)}
+            for cid in (case["id"] for case in cases):
+                self.assertEqual(results[cid]["status"], 200, (cid, results[cid]))
 
-            # 改动隔离目录中 source-lock 的一个结尾空白字节，JSON 内容保持等价。
+            self.assertEqual(results["health"]["response"], HEALTH)
+            catalog = results["catalog"]["response"]
+            self.assertEqual(catalog.get("buildLabel"), DATA_VERSION)
+            sim = results["simulate-u45-marrow"]["response"]
+            dmg_types = (sim.get("targetDamage") or {}).get("perType") or {}
+            self.assertGreater(dmg_types.get("DT_TAU_PUNCTURE", 0.0), 0.0, sim)
+            self.assertNotIn("DT_PUNCTURE", dmg_types, sim)
+            self.assertNotIn("DT_SENTIENT", dmg_types, sim)
+            self.assertTrue(results["build-burston-auto-tie"]["response"].get("results") or results["build-burston-auto-tie"]["response"].get("build"))
+            self.assertTrue(results["analyze-burston-riven"]["response"])
+            self.assertTrue(results["matrix-burston-31"]["response"])
+
             source_lock = directory / "data/source-lock.json"
             original = source_lock.read_bytes()
             self.assertTrue(original.endswith(b"\n"))

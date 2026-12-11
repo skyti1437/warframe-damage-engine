@@ -65,6 +65,9 @@ pub(crate) fn core_of(obj: &Bound<'_, PyAny>, types: &mut Types, target_faction:
     let low_threshold = obj.getattr("low_crit_threshold")?;
     let low_base = obj.getattr("low_crit_damage_base")?;
     Ok(Core {
+        mercy_weakpoint_damage: 0.0,
+        weakpoint_void_proc_seconds: 0.0,
+        bodyshot_status_chance_bonus: 0.0,
         damage_types: damage_types.clone(),
         dot_base_damage: if dot.is_none() { None } else { Some(dot.extract::<f64>()?) },
         crit_chance: f(obj, "crit_chance")?,
@@ -1118,6 +1121,10 @@ fn extract_input<'py>(py: Python<'py>, config: &Bound<'py, PyDict>, provider: &P
         magnetic_electric_immune: truthy(config, "magneticElectricImmune")?,
         blocks_radiation: truthy(config, "blocksRadiation")?,
         enervate,
+        vip_status_caps: false,
+        mercy_target: None,
+        update45_arcane: None,
+        initial_self_overguard: 0.0,
         puncture_cap: item("punctureCap")?.extract()?,
         initial: provider.keep(item("stats")?),
         actor_events: {

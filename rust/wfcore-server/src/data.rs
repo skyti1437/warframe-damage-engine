@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 pub(crate) const MQ_AUGMENT: &str = "/Lotus/Upgrades/Mods/Rifle/Event/Arbitration/InfCrpShockSwarmRifleArbitrationMod";
 pub(crate) const MQ_AUGMENT_EFFECT: &str = "RUNTIME_MQ_AUGMENT";
 
-pub const BUILD_LABEL: &str = "2026.08.13.13.24";
+pub const BUILD_LABEL: &str = "45.0.2";
 pub const SCHEMA_VERSION: u64 = 3;
 // Phase 0 parity was audited with these exact data and embedded rule bytes.
 const COMPATIBLE_RUNTIME_DIGESTS: &[(&str, &str)] = &[("3ea749df5c3de728", "535ed49f5a51149d")];
@@ -116,7 +116,8 @@ impl EngineData {
         };
         let dataset = dataset_root.strip_prefix(&root)?;
         let export = dataset.join("data/export").join(BUILD_LABEL);
-        inputs.export(&export, "manifest", true)?;
+        let manifest = inputs.export(&export, "manifest", true)?;
+        let base_build = manifest["provenance"]["sidecarBuild"].as_str();
         let mut weapons = inputs.records(&export, "weapons")?;
         for (path, weapon) in inputs.records(&export, "exalted_weapons")? {
             weapons.entry(path).or_insert(weapon);
@@ -142,9 +143,9 @@ impl EngineData {
         {
             return Err(invalid("灵化默认路线或本地化文本缺少有效字段"));
         }
-        let stances = inputs.rows(dataset.join("data/stances.json"), "stances")?;
-        let utility_mods = inputs.rows(dataset.join("data/utility_mods.json"), "mods")?;
-        let exalted_weapons = inputs.rows(dataset.join("data/exalted_weapons.json"), "weapons")?;
+        let stances = inputs.rows(dataset.join("data/stances.json"), "stances", base_build)?;
+        let utility_mods = inputs.rows(dataset.join("data/utility_mods.json"), "mods", base_build)?;
+        let exalted_weapons = inputs.rows(dataset.join("data/exalted_weapons.json"), "weapons", base_build)?;
         let weapon_mechanics_overrides = inputs.read("data/weapon_mechanics_overrides.json")?;
         let wiki_weapon_overrides = inputs.read("data/wiki_weapon_overrides.json")?;
         let mechanics = inputs.json_directory(Path::new("data/mechanics"))?;
@@ -381,9 +382,11 @@ impl Inputs<'_> {
         Ok(records)
     }
 
-    fn rows(&mut self, path: PathBuf, field: &str) -> Result<Vec<Value>> {
+    fn rows(&mut self, path: PathBuf, field: &str, base_build: Option<&str>) -> Result<Vec<Value>> {
         let mut document = self.read(&path)?;
-        require_build(&document["buildLabel"], &path)?;
+        if base_build.is_none() || document["buildLabel"].as_str() != base_build {
+            require_build(&document["buildLabel"], &path)?;
+        }
         take_rows(&mut document, field, &path)
     }
 
@@ -423,7 +426,7 @@ pub(crate) fn invalid(message: impl Into<String>) -> Box<dyn Error + Send + Sync
 /// FNV-1a 只用于区分已加载的数据和规则版本。
 struct Fingerprint(u64);
 
-const SCORE_ALGORITHM: &[u8] = b"single-weapon-independent-slam-projectile-and-track1-mechanics-conditional-multishot-shell-reload-companion-bonds-wfsim-last-burst-onos-consecutive-headshot-incarnon-adapters-complete-kohm-spool-latron-flensing-wfsim-transmute-gunco-dot-sniper-mechanics-phantasma-ramp-progenitor-coalesce-sharpshot-dot";
+const SCORE_ALGORITHM: &[u8] = b"single-weapon-independent-slam-projectile-and-track1-mechanics-conditional-multishot-shell-reload-companion-bonds-wfsim-last-burst-onos-consecutive-headshot-incarnon-adapters-complete-kohm-spool-latron-flensing-wfsim-transmute-gunco-dot-sniper-mechanics-phantasma-ramp-progenitor-coalesce-sharpshot-dot-update-45.0.2-tau-physical-puncture-weapon-arcanes";
 const PACKAGE_REVISION: &[u8] = b"v1.4.0-2";
 
 impl Fingerprint {
@@ -459,11 +462,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frozen_data_uses_release_fingerprint() {
+    fn update45_data_uses_expected_fingerprint() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let data = EngineData::load(&root).expect("加载冻结数据");
-        assert_eq!(data.runtime_digest, "0f47133f4bf39278");
-        assert_eq!(data.health().engine_fingerprint, "0f47133f4bf39278");
+        let data = EngineData::load(&root).expect("load Update 45.0.2 data");
+        assert_eq!(data.runtime_digest, "e2aef55bf17e5ade");
+        assert_eq!(data.health().engine_fingerprint, "e2aef55bf17e5ade");
     }
 
     #[test]

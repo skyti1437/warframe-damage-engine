@@ -193,10 +193,11 @@ pub struct StatsLinks {
 
 pub type D = u32;
 
-const BUILTIN_DAMAGE_TYPES: [&str; 17] = [
+const BUILTIN_DAMAGE_TYPES: [&str; 20] = [
     "DT_FIRE", "DT_FREEZE", "DT_GAS", "DT_EXPLOSION", "DT_VIRAL", "DT_CORROSIVE", "DT_MAGNETIC",
     "DT_PUNCTURE", "DT_ELECTRICITY", "DT_SLASH", "DT_CINEMATIC", "DT_VOID", "DT_RADIANT",
     "DT_IMPACT", "DT_POISON", "DT_SENTIENT", "DT_RADIATION",
+    "DT_TAU_IMPACT", "DT_TAU_PUNCTURE", "DT_TAU_SLASH",
 ];
 
 #[derive(Clone)]
@@ -242,6 +243,9 @@ impl Types {
             "DT_POISON" => 14,
             "DT_SENTIENT" => TAU,
             "DT_RADIATION" => RADIATION,
+            "DT_TAU_IMPACT" => TAU_IMPACT,
+            "DT_TAU_PUNCTURE" => TAU_PUNCTURE,
+            "DT_TAU_SLASH" => TAU_SLASH,
             _ => return self.custom_index.get(name).copied(),
         })
     }
@@ -270,6 +274,73 @@ const VOID: D = 11;
 const RADIANT: D = 12;
 const TAU: D = 15;
 const RADIATION: D = 16;
+const TAU_IMPACT: D = 17;
+const TAU_PUNCTURE: D = 18;
+const TAU_SLASH: D = 19;
+
+const TAU_STATUS_TYPES: [D; 4] = [TAU, TAU_IMPACT, TAU_PUNCTURE, TAU_SLASH];
+const IMPACT: D = tables::IMPACT;
+const ORDINARY_PROCS: [D; 13] = [
+    IMPACT, PUNCTURE, SLASH, FIRE, FREEZE, ELECTRICITY, tables::POISON,
+    EXPLOSION, RADIATION, GAS, MAGNETIC, VIRAL, CORROSIVE,
+];
+
+#[derive(Clone, Copy)]
+pub enum Update45Arcane {
+    Darkshot { crit_chance: f64, duration: f64, invisible: bool, active_at_start: bool },
+    Chipflip { threshold: u32, bonus: f64, duration: f64 },
+    Dauntless { overguard_cost: f64, flat_per_cost: f64 },
+    Scourge { count: u32, chance: f64, combo: u64 },
+}
+
+#[derive(Clone, Copy)]
+pub struct MercyTarget {
+    pub level: u64,
+    pub eximus: bool,
+    pub corpus: bool,
+}
+
+impl MercyTarget {
+    fn threshold(self, impact: f64) -> f64 {
+        let (base, cap): (f64, f64) = if self.eximus { (0.8, 1.0) }
+            else if self.corpus { (0.6, 1.0) } else { (0.4, 0.8) };
+        let decay = (self.level.saturating_sub(150) / 5) as f64 * 0.01;
+        ((base + 0.08 * impact).min(cap) - decay).max(0.1)
+    }
+}
+
+#[derive(Clone, Default)]
+struct Chipflip {
+    shot: u64,
+    hits: [f64; 2],
+    passes: [f64; 2],
+    until: [f64; 2],
+}
+
+impl Chipflip {
+    fn hit(&mut self, shot: u64, aim: f64, weight: f64, t: f64, threshold: u32, duration: f64) {
+        if self.shot != shot {
+            self.shot = shot;
+            self.hits = [0.0; 2];
+        }
+        let threshold = f64::from(threshold);
+        for (index, share) in [1.0 - aim, aim].into_iter().enumerate() {
+            let before = self.hits[index];
+            self.hits[index] += weight * share;
+            // The qualifying pellet and subsequent pellets each advance the second counter.
+            self.passes[index] += (self.hits[index].floor() - threshold + 1.0).max(0.0)
+                - (before.floor() - threshold + 1.0).max(0.0);
+            if self.passes[index] >= threshold {
+                self.passes[index] %= threshold;
+                self.until[index] = t + duration;
+            }
+        }
+    }
+}
+
+pub fn neutral_tau_damage(name: &str) -> bool {
+    matches!(name, "DT_SENTIENT" | "DT_TAU_IMPACT" | "DT_TAU_PUNCTURE" | "DT_TAU_SLASH")
+}
 
 fn duration_of(d: D) -> Option<f64> {
     match d {
@@ -278,7 +349,7 @@ fn duration_of(d: D) -> Option<f64> {
         MAGNETIC => Some(6.0),
         FREEZE => Some(6.0),
         PUNCTURE => Some(10.0),
-        TAU => Some(8.0),
+        TAU | TAU_IMPACT | TAU_PUNCTURE | TAU_SLASH => Some(8.0),
         RADIATION => Some(12.0),
         _ => None,
     }
@@ -860,7 +931,12 @@ struct Replay<'a> {
     pools: [f64; 3],
     states: FxIndexMap<D, VecDeque<(f64, f64)>>,
     pooled: [CappedPool; 4],
-    tau: Option<CappedPool>,
+    tau: [Option<CappedPool>; 4],
+    vip_status_caps: bool,
+    mercy_target: Option<MercyTarget>,
+    update45_arcane: Option<Update45Arcane>,
+    darkshot_until: f64,
+    chipflip: Chipflip,
     presence: FxIndexMap<D, StatusPresence>,
     batch_status_absence: Option<FxIndexMap<D, f64>>,
     projectile_impacts: u64,
@@ -1282,7 +1358,7 @@ impl Replay<'_> {
                 pool.expire(t);
             }
         }
-        if let Some(pool) = &mut self.tau { pool.expire(t); }
+        for pool in self.tau.iter_mut().flatten() { pool.expire(t); }
         if self.heat_chains.active() {
             self.heat_chains.expire(t);
             if !self.heat_chains.active() {
@@ -1686,12 +1762,113 @@ impl Replay<'_> {
         Ok((active, radial))
     }
 
+    fn update45_view(&mut self, mut st: usize, aim: f64) -> usize {
+        if let Some(Update45Arcane::Darkshot { crit_chance, .. }) = self.update45_arcane {
+            if self.current_time < self.darkshot_until {
+                st = self.derive(st, 70, crit_chance, |view| {
+                    view.crit_chance += view.base_crit_chance * crit_chance;
+                    view.core.crit_chance = view.crit_chance;
+                });
+            }
+        }
+        let core = &self.stats[st].core;
+        if !core.radial_only && !core.ignore_headshot_bonus {
+            let mut weakpoint_bonus = 0.0;
+            let mut body_status_bonus = 0.0;
+            if let Some(Update45Arcane::Chipflip { bonus, .. }) = self.update45_arcane {
+                if self.current_time < self.chipflip.until[0] { weakpoint_bonus += bonus; }
+                if self.current_time < self.chipflip.until[1] { body_status_bonus = bonus; }
+            }
+            let mercy_bonus = core.mercy_weakpoint_damage;
+            if aim > 0.0 && mercy_bonus > 0.0 && self.pools[0] <= 0.0 && self.pools[1] <= 0.0
+                && self.pools[2] > 0.0 && self.full[2] > 0.0
+            {
+                if let Some(target) = self.mercy_target {
+                    let impact = self.count(IMPACT).min(5.0);
+                    if self.pools[2] / self.full[2] <= target.threshold(impact) { weakpoint_bonus += mercy_bonus; }
+                }
+            }
+            if weakpoint_bonus > 0.0 {
+                st = self.derive(st, 71, weakpoint_bonus, |view| view.core.weakpoint_damage_bonus += weakpoint_bonus);
+            }
+            if body_status_bonus > 0.0 {
+                st = self.derive(st, 72, body_status_bonus, |view| {
+                    view.core.bodyshot_status_chance_bonus = body_status_bonus;
+                });
+            }
+        }
+        st
+    }
+
+    fn dauntless_view(&mut self, st: usize) -> usize {
+        let Some(Update45Arcane::Dauntless { overguard_cost, flat_per_cost }) = self.update45_arcane else {
+            return st;
+        };
+        let base = self.stats[st].core.dot_base_damage.unwrap_or(0.0)
+            / self.stats[st].base_damage_bracket.max(1e-9);
+        let hits = if self.stats[st].continuous { 1.0 } else { self.stats[st].multishot };
+        if base <= 0.0 || hits <= 0.0 || self.self_overguard < overguard_cost { return st; }
+        let boosted = hits.min((self.self_overguard / overguard_cost).floor());
+        self.self_overguard -= boosted * overguard_cost;
+        let factor = 1.0 + flat_per_cost * overguard_cost * boosted / (hits * base);
+        self.derive(st, 73, factor, |view| {
+            for (_, damage) in &mut view.core.damage_types { *damage *= factor; }
+            view.damage_types = view.core.damage_types.clone();
+            view.core.dot_base_damage = view.core.dot_base_damage.map(|damage| damage * factor);
+        })
+    }
+
+    fn update45_requires_sequential_hits(&self, st: usize) -> bool {
+        matches!(self.update45_arcane, Some(
+            Update45Arcane::Darkshot { invisible: true, .. }
+            | Update45Arcane::Chipflip { .. }
+            | Update45Arcane::Dauntless { .. }
+        )) || (self.mercy_target.is_some() && self.stats[st].core.mercy_weakpoint_damage > 0.0)
+    }
+
+    fn note_chipflip_hit(&mut self, shot: u64, st: usize, aim: f64, hits: f64, t: f64) {
+        if let Some(Update45Arcane::Chipflip { threshold, duration, .. }) = self.update45_arcane {
+            let core = &self.stats[st].core;
+            if !core.radial_only && !core.area_direct && core.total_damage() > 0.0 {
+                let aim = if core.ignore_headshot_bonus || self.tables.damage[1].hit_multiplier < 1.5 { 0.0 } else { aim };
+                self.chipflip.hit(shot, aim, hits, t, threshold, duration);
+            }
+        }
+    }
+
+    fn add_scourge_procs(&mut self, st: usize, t: f64) -> ReplayResult<()> {
+        let Some(Update45Arcane::Scourge { count, chance, combo }) = self.update45_arcane else { return Ok(()); };
+        let combo = self.melee.as_ref().map_or(combo.max(1) as f64, |spec| spec.multiplier(self.melee_count));
+        if combo >= 5.0 || self.stats[st].core.radial_only { return Ok(()); }
+        // Each type has the same marginal probability when sampling without replacement.
+        let probability = chance * f64::from(count) / ORDINARY_PROCS.len() as f64;
+        let probe = self.derive(st, 74, probability, |view| {
+            view.core.damage_types.clear();
+            view.core.dot_base_damage = Some(0.0);
+            view.core.status_chance = 0.0;
+            view.core.native_forced_procs.clear();
+            view.core.crit_proc_chances.clear();
+            view.core.impact_proc_conversions.clear();
+            view.core.independent_proc_chances = ORDINARY_PROCS.map(|kind| (kind, probability)).to_vec();
+        });
+        let key = self.raw_packet(probe, 0.0);
+        let packet = &self.packets[&key];
+        // Scourge procs have no weapon damage seed or forced procs from the replay request.
+        let packet = Packet {
+            vector: Vec::new(),
+            procs: ORDINARY_PROCS.map(|kind| (kind, probability * self.stats[st].multishot)).to_vec(),
+            rows: packet.rows.clone(), non: packet.non.clone(),
+        };
+        self.add_procs_data(probe, 0.0, t, &packet, false, 1.0)
+    }
+
     fn packet(&mut self, st: usize, aim: f64) -> ReplayResult<PacketKey> {
         let _timer = crate::counters::Timer::start(crate::counters::PACKET);
         if self.stats[st].fixed_radial {
             return Ok(self.raw_packet(st, 0.0));
         }
         let mut st = self.tau_view(st);
+        st = self.update45_view(st, aim);
         let undamaged = (self.pools[1] - self.full[1]).abs() < 1e-7 && (self.pools[2] - self.full[2]).abs() < 1e-7;
         let (vfcc, vfcd) = (self.stats[st].victim_full_crit_chance, self.stats[st].victim_full_crit_damage);
         if undamaged && (vfcc != 0.0 || vfcd != 0.0) {
@@ -2145,7 +2322,7 @@ impl Replay<'_> {
     }
 
     fn tau_view(&mut self, st: usize) -> usize {
-        let count = self.tau.as_mut().map_or(0.0, |pool| pool.stats().1);
+        let count = self.tau[0].as_mut().map_or(0.0, |pool| pool.stats().1);
         if count <= 0.0 || self.stats[st].status_chance <= 0.0 { return st; }
         self.derive(st, 42, count, |v| {
             v.status_chance *= 1.0 + 0.1 * count;
@@ -2156,6 +2333,7 @@ impl Replay<'_> {
     // ── 伤害 ──
 
     fn faction_delta(&self, d: D) -> f64 {
+        if TAU_STATUS_TYPES.contains(&d) { return 0.0; }
         self.faction_deltas.iter().find(|x| x.0 == d).map(|x| x.1).unwrap_or(0.0)
     }
 
@@ -2335,6 +2513,7 @@ impl Replay<'_> {
                 self.onos_hits = pmin(50.0, self.onos_hits + 1.0);
             }
         }
+        let had_overguard = self.pools[0] > 0.0;
         let mut left = 1.0;
         let mut applied = 0.0;
         let mut earlier_hit = 0.0;
@@ -2430,6 +2609,11 @@ impl Replay<'_> {
             applied += drain;
             health_hit += amount;
             remaining += drain;
+        }
+        if source == DIRECT && weapon_source && !magnetic_packet && had_overguard && applied > 0.0 {
+            if let Some(Update45Arcane::Darkshot { duration, invisible: true, .. }) = self.update45_arcane {
+                self.darkshot_until = self.darkshot_until.max(t + duration);
+            }
         }
         self.totals[source] += applied;
         if !self.compact_score && source == DOT && vector.len() == 1 {
@@ -2582,7 +2766,7 @@ impl Replay<'_> {
         for pool in self.pooled.iter_mut() {
             pool.reset();
         }
-        self.tau = None;
+        self.tau = Default::default();
         self.presence.clear();
         self.seed_magnetic(t);
         if let Some(batch) = &mut self.batch_status_absence { batch.clear(); }
@@ -3045,6 +3229,7 @@ impl Replay<'_> {
             return Ok(()); // 派生异常已击杀原目标。
         }
         let status_view = self.tau_view(st);
+        let status_view = self.update45_view(status_view, aim);
         let sorted;
         let procs: &Vector = if self.empowered.is_some() {
             // 按参考实现的类型名称排序，保证分组顺序稳定。
@@ -3074,6 +3259,11 @@ impl Replay<'_> {
             let row = data.rows.get(&d);
             let duration = match &row {
                 Some(r) => r.duration,
+                None if d == VOID && aim > 0.0 && self.tables.damage[1].hit_multiplier >= 1.5
+                    && self.stats[st].core.weakpoint_void_proc_seconds > 0.0
+                    && !self.stats[st].core.radial_only && !self.stats[st].core.ignore_headshot_bonus
+                    && !self.stats[st].core.area_direct =>
+                        self.stats[st].core.weakpoint_void_proc_seconds,
                 None => duration_of(d).unwrap_or(6.0) * scale,
             };
             if scale <= 0.0 || duration <= 0.0 {
@@ -3119,8 +3309,13 @@ impl Replay<'_> {
                 }
             } else if (d == GAS || d == ELECTRICITY) && row.is_some() {
                 self.add_pile(d,t,duration,&pile_events.unwrap(),st);
-            } else if d == TAU {
-                self.tau.get_or_insert_with(|| CappedPool::new(10.0)).add(t + duration, absence, n);
+            } else if let Some(index) = TAU_STATUS_TYPES.iter().position(|&dtype| dtype == d) {
+                let cap = match d {
+                    _ if self.vip_status_caps => 4.0,
+                    TAU_PUNCTURE => 8.0,
+                    _ => 10.0,
+                };
+                self.tau[index].get_or_insert_with(|| CappedPool::new(cap)).add(t + duration, absence, n);
             } else if let Some(p) = pooled_index(d) {
                 let applied = {
                     let _t = crate::counters::Timer::start(crate::counters::POOLED);
@@ -3279,6 +3474,7 @@ impl Replay<'_> {
             self.snapshot_victim_procs(t);
         }
         let part = if self.stats[part].cedo_glaive { self.cedo_radial_proc(part, t)? } else { part };
+        let part = if self.stats[part].fixed_radial { part } else { self.dauntless_view(part) };
         let rkey = self.packet(part, aim)?;
         let rvector: Vector = if sniper_factor == 1.0 {
             self.packets[&rkey].vector.clone()
@@ -3411,6 +3607,7 @@ impl Replay<'_> {
                 v.core.multishot = weight;
                 v.drop_private();
             });
+            part = self.dauntless_view(part);
             let key = self.packet(part, shot.aim)?;
             let vector: Vector = self.packets[&key].vector.iter()
                 .map(|&(d, damage)| (d, damage * self.damage_rate_multiplier * shot.damage_factor)).collect();
@@ -3419,6 +3616,7 @@ impl Replay<'_> {
             self.add_direct_charge(shot.charge, weight);
             hits += weight;
             let died = self.take(&vector, t, DIRECT, WeakKill::Flag(true), cv2, false)?;
+            self.note_chipflip_hit(shot.id, part, shot.aim, weight, t);
             self.noncrit_no_proc_hit(part, shot.aim, t);
             if !died { self.add_procs_scaled(part, shot.aim, t, key, shot.damage_factor)?; }
         }
@@ -3442,6 +3640,7 @@ impl Replay<'_> {
 
 #[derive(Clone, Copy)]
 struct ProjectileBatch {
+    id: u64,
     part: usize,
     aim: f64,
     form: u8,
@@ -4006,6 +4205,7 @@ pub struct Sample {
     pub puncture_strip: f64,
     pub heat_seed: f64,
     pub puncture_crit: f64,
+    pub tau_stacks: [f64; 4],
     pub cold_crit: f64,
     pub frozen: bool,
     pub total_strip: f64,
@@ -4045,6 +4245,7 @@ impl Replay<'_> {
         let armour = self.armour_base * (1.0 - self.elemental_armour_strip)
             * (1.0 - corrosive_strip) * (1.0 - heat_strip) * (1.0 - self.puncture_strip);
         let (puncture_crit, cold_crit) = self.live_crit();
+        let tau_stacks = self.tau.each_mut().map(|pool| pool.as_mut().map_or(0.0, |pool| pool.stats().1));
         let timeline = self.timeline.as_mut().expect("采样已启用");
         let dt = time - timeline.previous_time;
         let last = timeline.previous_totals;
@@ -4055,7 +4256,7 @@ impl Replay<'_> {
             enervate: self.enervate.as_ref().map(Enervate::sample),
             time: round_decimal(time, 6), pools: self.pools, stacks, armour, heat_strip,
             puncture_strip: self.puncture_strip, heat_seed: self.heat_chains.seed(),
-            puncture_crit, cold_crit, frozen: self.frozen_until > time,
+            puncture_crit, tau_stacks, cold_crit, frozen: self.frozen_until > time,
             total_strip: if self.armour_base != 0.0 { 1.0 - armour / self.armour_base } else { 0.0 },
             generation: self.gen, form: form_name(self.form), ammo: self.ammo, gauge: self.gauge,
             field_duration_ready: self.field_duration_ready, shots: self.attacks,
@@ -4387,10 +4588,12 @@ impl Replay<'_> {
                 Kind::DelayedAttack(shot) => {
                     self.delayed_attacks += 1;
                     let (part, aim) = (shot.part, shot.aim);
-                    let serial = shot.sequential && (shot.co_damage_scale.is_some() || self.may_overkill(shot)?);
+                    let serial = shot.sequential && (shot.co_damage_scale.is_some()
+                        || self.update45_requires_sequential_hits(part) || self.may_overkill(shot)?);
                     let ms = if serial {
                         self.projectile_batch(shot, t)?
                     } else {
+                        let part = self.dauntless_view(part);
                         let key = self.packet(part, aim)?;
                         let vector: Vector = self.packets[&key].vector.iter().map(|(k, v)| (*k, v * self.damage_rate_multiplier)).collect();
                         let cv2 = self.spread(part, aim);
@@ -4400,6 +4603,7 @@ impl Replay<'_> {
                             self.add_procs(part, aim, t, key)?;
                         }
                         let hits = self.stats[part].multishot;
+                        self.note_chipflip_hit(shot.id, part, aim, hits, t);
                         self.add_direct_charge(shot.charge, hits);
                         hits
                     };
@@ -5150,9 +5354,10 @@ impl Replay<'_> {
                     let batch_co = gun_contact && self.live_types_enabled && self.status_rate_multiplier > 0.0
                         && (core.proc_duration_multiplier <= 0.0
                             || core.proc_duration_types.iter().any(|&(d, _)| core.duration_scale(d) <= 0.0));
-                    let shot = ProjectileBatch { part: active, aim, form: self.form, damage_factor: sniper_factor,
+                    let sequential_update45 = self.update45_requires_sequential_hits(active);
+                    let shot = ProjectileBatch { id: self.attacks as u64, part: active, aim, form: self.form, damage_factor: sniper_factor,
                         co_damage_scale: batch_co.then_some(shot_damage_scale), charge: if gun_contact { charge } else { 0.0 },
-                        sequential: gun_contact && hit_count > 1.0 && (batch_co || charge > 0.0) };
+                        sequential: gun_contact && hit_count > 1.0 && (batch_co || charge > 0.0 || sequential_update45) };
                     let native_onos = self.onos_release_cost.zip(self.onos)
                         .filter(|_| self.incarnon_form());
                     let onos_power = native_onos.is_some_and(|(_, (alignment, _, _))| self.onos_power_ready(alignment));
@@ -5279,11 +5484,12 @@ impl Replay<'_> {
                         self.push(t + primary_delay, Kind::DelayedAttack(delayed), Some(generation));
                     } else {
                         let mut proc_ramp = 1.0;
-                        let (died, packet) = if shot.sequential && (batch_co || self.may_overkill(shot)?) {
+                        let (died, packet) = if shot.sequential && (batch_co || sequential_update45 || self.may_overkill(shot)?) {
                             hit_count = self.projectile_batch(shot, t)?;
                             settled_projectiles = true;
                             (self.gen != generation, None)
                         } else {
+                            active = self.dauntless_view(active);
                             let key = self.packet(active, aim)?;
                             let floor = if self.form == BASE { self.beam_floor_base } else { self.beam_floor };
                             let ramp = if let Some(factor) = onos_factor {
@@ -5303,6 +5509,7 @@ impl Replay<'_> {
                             let cv2 = self.spread(active, aim);
                             self.proc_source = Some(active);
                             let died = self.take(&shot_vector, t, DIRECT, WeakKill::Flag(!radial_only), cv2, false)?;
+                            self.note_chipflip_hit(shot.id, active, aim, hit_count, t);
                             self.noncrit_no_proc_hit(active, aim, t);
                             (died, Some(key))
                         };
@@ -5321,6 +5528,7 @@ impl Replay<'_> {
                         if !died {
                             if let Some(key) = packet {
                                 self.add_procs_at_ramp(active, aim, t, key, sniper_factor, proc_ramp)?;
+                                if self.gen == generation { self.add_scourge_procs(active, t)?; }
                             }
                             if !source_owned_fields.is_empty() && self.gen==generation && self.stats[active].multishot>0.0 {
                                 self.source_field_activations+=1;
@@ -5761,6 +5969,10 @@ pub struct TrajectoryInput {
     pub blocks_radiation: bool,
     pub enervate: Option<EnervateInput>,
     pub puncture_cap: f64,
+    pub vip_status_caps: bool,
+    pub mercy_target: Option<MercyTarget>,
+    pub update45_arcane: Option<Update45Arcane>,
+    pub initial_self_overguard: f64,
     pub initial: ObjectId,
     pub actor_events: Vec<(f64, f64, String)>,
     pub energy_rate: f64,
@@ -5820,6 +6032,8 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         co::Elements {
             physical: [id("DT_IMPACT"), id("DT_PUNCTURE"), id("DT_SLASH")],
             base: [fire, cold, electricity, toxin],
+            tau: id("DT_SENTIENT"),
+            tau_compounds: [id("DT_TAU_IMPACT"), id("DT_TAU_PUNCTURE"), id("DT_TAU_SLASH")],
             combos: vec![
                 (fire, cold, id("DT_EXPLOSION")),
                 (fire, electricity, id("DT_RADIATION")),
@@ -5931,7 +6145,15 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         // 武器可提高穿刺叠层上限，例如 Evensong。
         pooled: [CappedPool::new(10.0), CappedPool::new(10.0), CappedPool::new(10.0),
                  CappedPool::new(input.puncture_cap)],
-        tau: None,
+        tau: Default::default(),
+        vip_status_caps: input.vip_status_caps,
+        mercy_target: input.mercy_target,
+        update45_arcane: input.update45_arcane,
+        darkshot_until: match input.update45_arcane {
+            Some(Update45Arcane::Darkshot { duration, active_at_start: true, .. }) => duration,
+            _ => 0.0,
+        },
+        chipflip: Chipflip::default(),
         presence: FxIndexMap::default(),
         batch_status_absence: None,
         projectile_impacts: 0,
@@ -5981,7 +6203,7 @@ fn prepare_replay(input: TrajectoryInput, provider: &dyn ReplayProvider, compact
         fortifier: input.fortifier,
         fortifier_damage: 0.0,
         fortifier_stolen: 0.0,
-        self_overguard: 0.0,
+        self_overguard: input.initial_self_overguard,
         empowered: input.empowered,
         status_pool: input.status_pool,
         empowered_count: 0.0,

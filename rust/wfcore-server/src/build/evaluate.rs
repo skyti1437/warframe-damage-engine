@@ -368,7 +368,26 @@ impl Evaluator<'_> {
         let slots = &slots[..slot_count];
         let positions = slots.iter().copied().take(if riven_element == 0 { 0 } else { slot_count })
             .map(Some).chain([self.riven.map(|_| selected.len())]);
-        let mut seen = [0u16; 16];
+        let mode = &self.req.weapon["fireModes"][self.req.mode]["damage"]["types"];
+        let physical_type = |effects: &[Effect]| {
+            effects.iter().find_map(|effect| {
+                let kind = effect.dtype.as_deref()?;
+                if effect.upgrade != "WEAPON_PERCENT_BASE_DAMAGE_ADDED" || num(&mode[kind]) <= 0.0 { return None; }
+                ["DT_IMPACT", "DT_PUNCTURE", "DT_SLASH"].iter().position(|&dtype| dtype == kind)
+                    .map(|index| index + 1)
+            })
+        };
+        let has_tau = num(&mode["DT_SENTIENT"]) > 0.0 || selected.iter().any(|&card| {
+            self.cards[card].effects.iter().any(|effect| effect.dtype.as_deref() == Some("DT_SENTIENT"))
+        });
+        let mut physical = [0usize; 8];
+        if has_tau {
+            for (slot, &card) in selected.iter().enumerate() {
+                physical[slot] = physical_type(&self.cards[card].effects).unwrap_or(0);
+            }
+        }
+        let first_physical_slot = physical.iter().position(|&kind| kind != 0);
+        let mut seen = [[0u16; 16]; 4];
         let elements = |order: &[usize], position| {
             let mut first = 0u8;
             let mut rest = 0u8;
@@ -382,9 +401,9 @@ impl Evaluator<'_> {
         };
         for position in positions {
             let original_elements = elements(selected, position);
-            let mut try_order = |order: &[usize], (first, rest): (u8, u8)| -> SimResult<()> {
+            let mut score_order = |order: &[usize], (first, rest): (u8, u8), physical: usize| -> SimResult<()> {
                 self.req.budget.check()?;
-                let signatures = &mut seen[first as usize];
+                let signatures = &mut seen[physical][first as usize];
                 let bit = 1 << rest;
                 if *signatures & bit != 0 { return Ok(()); }
                 *signatures |= bit;
@@ -394,6 +413,22 @@ impl Evaluator<'_> {
                         cards[..order.len()].copy_from_slice(order);
                         best = Some(LayoutScore { cards, riven_slot: position, score });
                     }
+                }
+                Ok(())
+            };
+            let mut try_order = |order: &[usize], primary| -> SimResult<()> {
+                let Some(first_slot) = first_physical_slot else { return score_order(order, primary, 0); };
+                let first_kind = physical[first_slot];
+                score_order(order, primary, first_kind)?;
+                let mut swapped = [0; 8];
+                let swapped = &mut swapped[..order.len()];
+                swapped.copy_from_slice(order);
+                for slot in first_slot + 1..order.len() {
+                    let kind = physical[slot];
+                    if kind == 0 || kind == first_kind { continue; }
+                    swapped.swap(first_slot, slot);
+                    score_order(swapped, elements(swapped, position), kind)?;
+                    swapped.swap(first_slot, slot);
                 }
                 Ok(())
             };

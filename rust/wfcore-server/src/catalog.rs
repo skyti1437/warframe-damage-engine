@@ -72,6 +72,10 @@ fn build_options(data: &EngineData) -> Value {
         ("blast", "DT_EXPLOSION", "爆炸"), ("radiation", "DT_RADIATION", "辐射"),
         ("gas", "DT_GAS", "毒气"), ("magnetic", "DT_MAGNETIC", "磁力"),
         ("viral", "DT_VIRAL", "病毒"), ("corrosive", "DT_CORROSIVE", "腐蚀"),
+        ("tau", "DT_SENTIENT", "Tau"),
+        ("bind", "DT_TAU_IMPACT", "Bind"),
+        ("marrow", "DT_TAU_PUNCTURE", "Marrow"),
+        ("rend", "DT_TAU_SLASH", "Rend"),
     ];
     json!({
         "metrics": {"gun": metric_rows(GUN_METRICS), "melee": metric_rows(MELEE_METRICS)},

@@ -98,7 +98,8 @@ impl<'a> Target<'a> {
     pub fn new(record: &'a Value, data: &EngineData) -> Self {
         let embedded = record.get("factionDamageModifiers").filter(|v| !v.is_null())
             .or_else(|| record.get("factionModifiers")).filter(|v| v.is_object());
-        let deltas = named(embedded.unwrap_or(&data.rules.factions[text(&record["factionResistance"])]));
+        let mut deltas = named(embedded.unwrap_or(&data.rules.factions[text(&record["factionResistance"])]));
+        deltas.retain(|(name, _)| !wfcore_lib::replay::neutral_tau_damage(name));
         let suffix = text(&record["path"]).rsplit('/').next().unwrap_or_default();
         let demolisher = (suffix.contains("Disruption") || suffix.starts_with("Demo")
             || suffix.starts_with("PNWNarmerDemo")) && !suffix.contains("ShieldDrone");
@@ -113,6 +114,24 @@ impl<'a> Target<'a> {
             shield_bypass: types("shieldBypassDamageTypes", &["DT_POISON", "DT_HEALTH_DRAIN"]),
             head: HitLocation::head(record),
         }
+    }
+
+    pub fn vip_status_caps(&self) -> bool {
+        let path = text(&self.record["path"]);
+        truth(&self.record["vipStatusCaps"]) || self.bracket == 0.8
+            || path.contains("/Boss/") || path.contains("/Bosses/") || path.contains("/Vip/")
+            || path.rsplit('/').next().is_some_and(|name| name.contains("VIP"))
+    }
+
+    pub fn mercy_target(&self, level: u64, eximus: bool) -> Option<wfcore_lib::replay::MercyTarget> {
+        let name = text(&self.record["path"]).rsplit('/').next().unwrap_or_default();
+        let eligible = self.record["mercyEligible"].as_bool().unwrap_or_else(|| {
+            ["HeavyGunner", "Bombard", "Napalm", "TechAvatar", "Ancient", "Scorpion"]
+                .iter().any(|kind| name.contains(kind))
+        });
+        (eximus || eligible).then_some(wfcore_lib::replay::MercyTarget {
+            level, eximus, corpus: self.faction == "Corpus" || self.record["factionResistance"] == "RK_CORPUS_FACTION",
+        })
     }
 
     pub fn defenses(&self, level: u64, steel: bool, strip: f64, elemental: f64, selected: &Value) -> Defenses {

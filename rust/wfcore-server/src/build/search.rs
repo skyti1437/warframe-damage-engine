@@ -220,6 +220,9 @@ impl<'a> Search<'a> {
             "DT_MAGNETIC" => ["DT_FREEZE", "DT_ELECTRICITY"].as_slice(),
             "DT_VIRAL" => ["DT_FREEZE", "DT_POISON"].as_slice(),
             "DT_CORROSIVE" => ["DT_ELECTRICITY", "DT_POISON"].as_slice(),
+            "DT_TAU_IMPACT" => ["DT_SENTIENT", "DT_IMPACT"].as_slice(),
+            "DT_TAU_PUNCTURE" => ["DT_SENTIENT", "DT_PUNCTURE"].as_slice(),
+            "DT_TAU_SLASH" => ["DT_SENTIENT", "DT_SLASH"].as_slice(),
             _ => std::slice::from_ref(&element),
         };
         for preference in [Preference::Strength, Preference::Drain] {

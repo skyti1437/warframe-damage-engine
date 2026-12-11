@@ -31,7 +31,8 @@ pub(super) fn prepare(eval: &Evaluator<'_>) -> SimResult<()> {
         for name in ["DT_FIRE", "DT_FREEZE", "DT_ELECTRICITY", "DT_POISON", "DT_IMPACT",
             "DT_PUNCTURE", "DT_SLASH", "DT_EXPLOSION", "DT_RADIATION", "DT_GAS", "DT_MAGNETIC",
             "DT_VIRAL", "DT_CORROSIVE", "DT_ANY", "DT_CINEMATIC", "DT_FINISHER", "DT_HEALTH_DRAIN",
-            "DT_PHYSICAL", "DT_SHIELD_DRAIN", "DT_SENTIENT", "DT_VOID", "DT_RADIANT"] {
+            "DT_PHYSICAL", "DT_SHIELD_DRAIN", "DT_SENTIENT", "DT_VOID", "DT_RADIANT",
+            "DT_TAU_IMPACT", "DT_TAU_PUNCTURE", "DT_TAU_SLASH"] {
             mods::intern(name);
         }
     });

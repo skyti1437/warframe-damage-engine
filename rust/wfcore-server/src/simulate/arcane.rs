@@ -7,7 +7,7 @@ use super::weapon::{is_weapon_effect, Effect};
 use crate::data::EngineData;
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use wfcore_lib::mods::ModdedFields;
+use wfcore_lib::{mods::ModdedFields, replay::Update45Arcane};
 
 pub(super) struct Arcane<'a> {
     pub record: &'a Value,
@@ -120,6 +120,33 @@ impl<'a> Equipped<'a> {
         Ok(result)
     }
 
+    pub fn update45(&self, req: &Request<'_>) -> Option<Update45Arcane> {
+        self.cards.iter().find_map(|card| {
+            if card.stacks == Some(0) || card.uptime == Some(0.0) { return None; }
+            let rule = &card.record["update45"];
+            let rank = (card.rank + 1) as f64;
+            Some(match text(&rule["kind"]) {
+                "darkshot" => Update45Arcane::Darkshot {
+                    crit_chance: rank * num(&rule["critChancePerRank"]),
+                    duration: num(&rule["duration"]), invisible: req.scenario.cloaked,
+                    active_at_start: card.stacks.is_some_and(|stacks| stacks > 0),
+                },
+                "chipflip" => Update45Arcane::Chipflip {
+                    threshold: (rule["thresholdAtRankZero"].as_u64()? - card.rank) as u32,
+                    bonus: num(&rule["bonus"]), duration: num(&rule["duration"]),
+                },
+                "dauntless" => Update45Arcane::Dauntless {
+                    overguard_cost: rank * num(&rule["costPerRank"]), flat_per_cost: num(&rule["flatPerCost"]),
+                },
+                "scourge" => Update45Arcane::Scourge {
+                    count: (rule["countAtRankZero"].as_u64()? + card.rank) as u32,
+                    chance: num(&rule["chance"]), combo: req.scenario.combo,
+                },
+                _ => return None,
+            })
+        })
+    }
+
     pub fn needs_stats(&self) -> bool {
         self.cards.iter().any(|c| c.stacks.is_none() && c.uptime.is_none() && rate_kind(c.record, None).is_some())
     }
@@ -131,6 +158,14 @@ impl<'a> Equipped<'a> {
             let arcane = card.record;
             let path = text(&arcane["path"]);
             let trigger = &arcane["trigger"];
+            if let Some(kind) = arcane["update45"]["kind"].as_str() {
+                out.states.push(merge(identity(arcane), json!({
+                    "query": card.analysis_query.as_deref().unwrap_or(path), "rank": card.rank,
+                    "mode": "events", "eventModel": kind, "durationSeconds": trigger["duration"],
+                    "triggerChance": trigger["chance"], "applied": card.stacks != Some(0) && card.uptime != Some(0.0),
+                })));
+                continue;
+            }
             let runtime = runtime(arcane, card.rank);
             let status = arcane_status::status(arcane, card.rank);
             let enervate = arcane_status::enervate(arcane, card.rank);

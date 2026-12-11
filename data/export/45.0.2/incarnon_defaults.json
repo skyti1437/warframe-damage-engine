@@ -1,0 +1,964 @@
+{
+ "gameBuild": "45.0.2",
+ "method": "Community build consensus. Overframe votes measure whole-build popularity, not direct branch votes; the Chinese Update 36 guide is retained only as an older regional prior.",
+ "patchFloor": "Update 43.0.4",
+ "regionalSource": "https://news.17173.com/z/xjzj/content/09252024/145906561.shtml",
+ "sampledAt": "2026-08-18T00:00:00+08:00",
+ "schemaVersion": 1,
+ "sourceBase": "https://overframe.gg/build/",
+ "sourceBuild": "2026.08.13.13.24",
+ "sourceKind": "whole-build-votes",
+ "strategies": {
+  "AckAndBruntIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-1",
+     "tier3": "3-2",
+     "tier4": "4-3"
+    }
+   ],
+   "builds": [
+    {
+     "id": 477022,
+     "votes": 82
+    }
+   ],
+   "confidence": "medium",
+   "objective": "general melee",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-1",
+    "tier4": "4-3"
+   }
+  },
+  "AngstrumIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-1",
+     "tier3": "3-1",
+     "tier4": "4-1"
+    }
+   ],
+   "builds": [
+    {
+     "id": 675455,
+     "votes": 240
+    }
+   ],
+   "confidence": "medium",
+   "objective": "general secondary",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-1",
+    "tier4": "4-1"
+   }
+  },
+  "AnkuIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-1",
+     "tier3": "3-2",
+     "tier4": "4-1"
+    }
+   ],
+   "builds": [
+    {
+     "id": 507863,
+     "votes": 64
+    }
+   ],
+   "confidence": "medium",
+   "objective": "general melee",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-1",
+    "tier4": "4-3"
+   }
+  },
+  "AtomosIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-2",
+     "tier3": "3-1",
+     "tier4": "4-1"
+    },
+    {
+     "tier2": "2-1",
+     "tier3": "3-3",
+     "tier4": "4-1"
+    },
+    {
+     "tier2": "2-1",
+     "tier3": "3-3",
+     "tier4": "4-2"
+    }
+   ],
+   "builds": [
+    {
+     "id": 979875,
+     "votes": 1
+    },
+    {
+     "id": 498123,
+     "votes": 334
+    }
+   ],
+   "confidence": "medium-low",
+   "objective": "base-form heat and general beam",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-1",
+    "tier4": "4-1"
+   }
+  },
+  "BallisticaIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-1",
+     "tier3": "3-1",
+     "tier4": "4-1"
+    }
+   ],
+   "builds": [
+    {
+     "id": 1026904,
+     "votes": 73
+    }
+   ],
+   "confidence": "medium-low",
+   "objective": "general secondary",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-1",
+    "tier4": "4-3"
+   }
+  },
+  "BoIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-1",
+     "tier3": "3-1",
+     "tier4": "4-1"
+    }
+   ],
+   "builds": [
+    {
+     "id": 589313,
+     "votes": 139
+    }
+   ],
+   "confidence": "medium",
+   "objective": "general melee",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-1",
+    "tier4": "4-1"
+   }
+  },
+  "BoarIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-2",
+     "tier3": "3-1",
+     "tier4": "4-2"
+    }
+   ],
+   "builds": [
+    {
+     "id": 546897,
+     "votes": 398
+    },
+    {
+     "id": 511739,
+     "votes": 301
+    }
+   ],
+   "confidence": "high",
+   "objective": "general shotgun",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-1",
+    "tier4": "4-2"
+   }
+  },
+  "BoltorIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-2",
+     "tier3": "3-3",
+     "tier4": "4-1"
+    }
+   ],
+   "builds": [
+    {
+     "id": 469073,
+     "votes": 60
+    }
+   ],
+   "confidence": "medium",
+   "objective": "general primary",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-1",
+    "tier4": "4-3"
+   }
+  },
+  "BratonIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-2",
+     "tier3": "3-3",
+     "tier4": "4-2"
+    }
+   ],
+   "builds": [
+    {
+     "id": 461627,
+     "votes": 867
+    }
+   ],
+   "confidence": "medium",
+   "objective": "general clear",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-2",
+    "tier4": "4-1"
+   }
+  },
+  "BroncoIncarnonUnlocker": {
+   "builds": [
+    {
+     "id": 468721,
+     "votes": 62
+    }
+   ],
+   "confidence": "medium-low",
+   "objective": "general secondary",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-3",
+    "tier4": "4-2"
+   }
+  },
+  "BurstonIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-2",
+     "tier3": "3-2",
+     "tier4": "4-2"
+    }
+   ],
+   "builds": [
+    {
+     "id": 505444,
+     "votes": 1582
+    },
+    {
+     "id": 476314,
+     "votes": 349
+    }
+   ],
+   "confidence": "high-medium",
+   "objective": "Steel Path crit and status",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-3",
+    "tier4": "4-2"
+   }
+  },
+  "CeramicDaggerIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-1",
+     "tier3": "3-2",
+     "tier4": "4-3"
+    }
+   ],
+   "builds": [
+    {
+     "id": 468904,
+     "votes": 416
+    }
+   ],
+   "confidence": "medium",
+   "objective": "status and melee influence",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-2",
+    "tier4": "4-2"
+   }
+  },
+  "CestraIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-1",
+     "tier3": "3-3",
+     "tier4": "4-2"
+    }
+   ],
+   "builds": [
+    {
+     "id": 736074,
+     "votes": 60
+    }
+   ],
+   "confidence": "medium-low",
+   "objective": "general secondary",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-1",
+    "tier4": "4-2"
+   }
+  },
+  "DeraIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-2",
+     "tier3": "3-1",
+     "tier4": "4-2"
+    }
+   ],
+   "builds": [
+    {
+     "id": 739284,
+     "votes": 69
+    }
+   ],
+   "confidence": "medium-low",
+   "objective": "general primary",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-1",
+    "tier4": "4-2"
+   }
+  },
+  "DespairIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-2",
+     "tier3": "3-2",
+     "tier4": "4-3"
+    }
+   ],
+   "builds": [
+    {
+     "id": 482472,
+     "votes": 336
+    }
+   ],
+   "confidence": "medium-high",
+   "objective": "general secondary",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-2",
+    "tier4": "4-3"
+   }
+  },
+  "DestrezaIncarnonUnlocker": {
+   "builds": [
+    {
+     "id": 1026898,
+     "votes": 41
+    }
+   ],
+   "confidence": "medium-low",
+   "objective": "general melee",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-3",
+    "tier4": "4-1"
+   }
+  },
+  "DreadIncarnonUnlocker": {
+   "builds": [
+    {
+     "id": 480720,
+     "votes": 544
+    },
+    {
+     "id": 230768,
+     "votes": 105
+    }
+   ],
+   "confidence": "high",
+   "objective": "general status and crit",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-1",
+    "tier4": "4-2"
+   }
+  },
+  "DualIchorIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-1",
+     "tier3": "3-2",
+     "tier4": "4-1"
+    }
+   ],
+   "builds": [
+    {
+     "id": 472656,
+     "votes": 177
+    }
+   ],
+   "confidence": "medium",
+   "objective": "general melee",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-2",
+    "tier4": "4-1"
+   }
+  },
+  "DualToxocystIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-2",
+     "tier3": "3-1",
+     "tier4": "4-1"
+    }
+   ],
+   "builds": [
+    {
+     "id": 472561,
+     "votes": 1804
+    },
+    {
+     "id": 772515,
+     "votes": 97
+    }
+   ],
+   "confidence": "high-medium",
+   "objective": "Incarnon form and status",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-3",
+    "tier4": "4-1"
+   }
+  },
+  "FuraxIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-2",
+     "tier3": "3-3",
+     "tier4": "4-1"
+    }
+   ],
+   "builds": [
+    {
+     "id": 496240,
+     "votes": 15
+    }
+   ],
+   "confidence": "low-medium",
+   "objective": "general melee",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-1",
+    "tier4": "4-1"
+   }
+  },
+  "FurisIncarnonUnlocker": {
+   "builds": [
+    {
+     "id": 465709,
+     "votes": 412
+    },
+    {
+     "id": 492085,
+     "votes": 147
+    }
+   ],
+   "confidence": "high-medium",
+   "objective": "general secondary",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-2",
+    "tier4": "4-3"
+   }
+  },
+  "GammacorIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-2",
+     "tier3": "3-1",
+     "tier4": "4-1"
+    }
+   ],
+   "builds": [
+    {
+     "id": 530122,
+     "votes": 112
+    }
+   ],
+   "confidence": "medium",
+   "objective": "general beam",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-2",
+    "tier4": "4-1"
+   }
+  },
+  "GorgonIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-2",
+     "tier3": "3-2",
+     "tier4": "4-1"
+    }
+   ],
+   "builds": [
+    {
+     "id": 532657,
+     "votes": 119
+    }
+   ],
+   "confidence": "medium-low",
+   "objective": "general primary",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-3",
+    "tier4": "4-3"
+   }
+  },
+  "HateIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-1",
+     "tier3": "3-3",
+     "tier4": "4-1"
+    }
+   ],
+   "builds": [
+    {
+     "id": 494117,
+     "votes": 1103
+    }
+   ],
+   "confidence": "medium-high",
+   "objective": "general heavy crit melee",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-3",
+    "tier4": "4-3"
+   }
+  },
+  "KunaiIncarnonUnlocker": {
+   "builds": [
+    {
+     "id": 462089,
+     "votes": 164
+    }
+   ],
+   "confidence": "medium",
+   "objective": "general secondary",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-3",
+    "tier4": "4-1"
+   }
+  },
+  "LatoIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-2",
+     "tier3": "3-1",
+     "tier4": "4-2"
+    }
+   ],
+   "builds": [
+    {
+     "id": 461838,
+     "votes": 156
+    }
+   ],
+   "confidence": "medium",
+   "objective": "general secondary",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-1",
+    "tier4": "4-1"
+   }
+  },
+  "LatronIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-1",
+     "tier3": "3-2",
+     "tier4": "4-3"
+    }
+   ],
+   "builds": [
+    {
+     "id": 464476,
+     "votes": 952
+    }
+   ],
+   "confidence": "medium",
+   "objective": "armor strip and Steel Path",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-3",
+    "tier4": "4-1"
+   }
+  },
+  "LexIncarnonUnlocker": {
+   "builds": [
+    {
+     "id": 468567,
+     "votes": 738
+    },
+    {
+     "id": 468178,
+     "votes": 481
+    }
+   ],
+   "confidence": "high-medium",
+   "objective": "general secondary",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-3",
+    "tier4": "4-3"
+   }
+  },
+  "MagistarIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "builds": [
+      {
+       "id": 769837,
+       "votes": 17
+      }
+     ],
+     "objective": "heavy slam",
+     "tier2": "2-2",
+     "tier3": "3-1",
+     "tier4": "4-3"
+    }
+   ],
+   "builds": [
+    {
+     "id": 470910,
+     "votes": 122
+    }
+   ],
+   "confidence": "medium",
+   "objective": "general heavy crit and stat stick",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-3",
+    "tier4": "4-3"
+   }
+  },
+  "MiterIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-1",
+     "tier3": "3-2",
+     "tier4": "4-2"
+    }
+   ],
+   "builds": [
+    {
+     "id": 472320,
+     "votes": 250
+    }
+   ],
+   "confidence": "medium",
+   "objective": "general primary",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-1",
+    "tier4": "4-2"
+   }
+  },
+  "NamiSoloIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-1",
+     "tier3": "3-2",
+     "tier4": "4-1"
+    }
+   ],
+   "builds": [
+    {
+     "id": 679575,
+     "votes": 265
+    }
+   ],
+   "confidence": "medium",
+   "objective": "general melee",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-1",
+    "tier4": "4-2"
+   }
+  },
+  "ObexIncarnonUnlocker": {
+   "builds": [
+    {
+     "id": 1027276,
+     "votes": 16
+    }
+   ],
+   "confidence": "low",
+   "objective": "general melee",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-1",
+    "tier4": "4-3"
+   }
+  },
+  "OkinaIncarnonUnlocker": {
+   "builds": [
+    {
+     "id": 668223,
+     "votes": 894
+    }
+   ],
+   "confidence": "medium-high",
+   "objective": "general melee",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-1",
+    "tier4": "4-2"
+   }
+  },
+  "ParisIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-1",
+     "tier3": "3-3",
+     "tier4": "4-2"
+    }
+   ],
+   "builds": [
+    {
+     "id": 463495,
+     "votes": 368
+    }
+   ],
+   "confidence": "medium",
+   "objective": "general crit and status",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-1",
+    "tier4": "4-2"
+   }
+  },
+  "SibearIncarnonUnlocker": {
+   "builds": [
+    {
+     "id": 298056,
+     "votes": 144
+    }
+   ],
+   "confidence": "medium",
+   "objective": "general melee",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-3",
+    "tier4": "4-2"
+   }
+  },
+  "SicarusIncarnonUnlocker": {
+   "builds": [
+    {
+     "id": 736997,
+     "votes": 182
+    },
+    {
+     "id": 771011,
+     "votes": 31
+    }
+   ],
+   "confidence": "medium",
+   "objective": "general secondary",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-2",
+    "tier4": "4-1"
+   }
+  },
+  "SkanaIncarnonUnlocker": {
+   "builds": [
+    {
+     "id": 464265,
+     "votes": 137
+    },
+    {
+     "id": 607966,
+     "votes": 62
+    }
+   ],
+   "confidence": "high",
+   "objective": "general melee",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-1",
+    "tier4": "4-3"
+   }
+  },
+  "SomaIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-1",
+     "tier3": "3-3",
+     "tier4": "4-1"
+    }
+   ],
+   "builds": [
+    {
+     "id": 231619,
+     "votes": 1001
+    }
+   ],
+   "confidence": "medium-low",
+   "objective": "general primary",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-1",
+    "tier4": "4-1"
+   }
+  },
+  "StrunIncarnonUnlocker": {
+   "builds": [
+    {
+     "id": 465699,
+     "votes": 875
+    },
+    {
+     "id": 684183,
+     "votes": 66
+    }
+   ],
+   "confidence": "high",
+   "objective": "general status shotgun",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-1",
+    "tier4": "4-1"
+   }
+  },
+  "StugIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-2",
+     "tier3": "3-2",
+     "tier4": "4-2"
+    }
+   ],
+   "builds": [
+    {
+     "id": 1026953,
+     "votes": 36
+    }
+   ],
+   "confidence": "low",
+   "objective": "general secondary",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-2",
+    "tier4": "4-3"
+   }
+  },
+  "SybarisIncarnonUnlocker": {
+   "builds": [
+    {
+     "id": 735781,
+     "votes": 351
+    }
+   ],
+   "confidence": "medium",
+   "objective": "general primary",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-3",
+    "tier4": "4-3"
+   }
+  },
+  "ToridIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-1",
+     "tier3": "3-1",
+     "tier4": "4-1"
+    }
+   ],
+   "builds": [
+    {
+     "id": 472389,
+     "updated": "2026-06-03",
+     "votes": 2922
+    },
+    {
+     "id": 472595,
+     "votes": 252
+    }
+   ],
+   "confidence": "high",
+   "objective": "general status and Incarnon clear",
+   "route": {
+    "tier2": "2-1",
+    "tier3": "3-1",
+    "tier4": "4-2"
+   }
+  },
+  "VastoIncarnonUnlocker": {
+   "builds": [
+    {
+     "id": 476649,
+     "votes": 50
+    }
+   ],
+   "confidence": "medium-low",
+   "objective": "general secondary",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-2",
+    "tier4": "4-1"
+   }
+  },
+  "VectisIncarnonUnlocker": {
+   "alternatives": [
+    {
+     "tier2": "2-2",
+     "tier3": "3-1",
+     "tier4": "4-2"
+    }
+   ],
+   "builds": [
+    {
+     "id": 773057,
+     "votes": 45
+    }
+   ],
+   "confidence": "low-medium",
+   "objective": "general sniper after Update 43.0.4",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-2",
+    "tier4": "4-2"
+   }
+  },
+  "ZylokIncarnonUnlocker": {
+   "builds": [
+    {
+     "id": 540671,
+     "votes": 177
+    },
+    {
+     "id": 540839,
+     "votes": 65
+    }
+   ],
+   "confidence": "high-medium",
+   "objective": "general secondary",
+   "route": {
+    "tier2": "2-2",
+    "tier3": "3-2",
+    "tier4": "4-1"
+   }
+  }
+ }
+}

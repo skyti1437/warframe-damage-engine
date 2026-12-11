@@ -70,6 +70,11 @@ pub(super) fn rows(data: &EngineData) -> ModCatalog {
                 text(&indexed["description"]).to_owned()
             };
         }
+        if description.is_empty() {
+            if let Some(level) = array(&mod_["effectsEnByRank"]).last() {
+                description = array(level).iter().map(text).collect::<Vec<_>>().join("\n");
+            }
+        }
         let art = indexed.get("art").filter(|art| truth(art));
         let row = json!({
             "path": path, "nameZh": name_zh, "nameEn": name_en, "nameInternal": text(&mod_["nameInternal"]),
@@ -156,7 +161,7 @@ fn category(mod_: &Value) -> &str {
     let effects = array(&mod_["effects"]);
     if effects.iter().any(|effect| matches!(text(&effect["damageType"]).to_ascii_uppercase().as_str(),
         "DT_FIRE" | "DT_FREEZE" | "DT_ELECTRICITY" | "DT_POISON" | "DT_MAGNETIC" |
-        "DT_RADIATION" | "DT_VIRAL" | "DT_CORROSIVE" | "DT_EXPLOSION" | "DT_GAS")
+        "DT_RADIATION" | "DT_VIRAL" | "DT_CORROSIVE" | "DT_EXPLOSION" | "DT_GAS" | "DT_SENTIENT")
     ) { return "element"; }
     let kinds: HashSet<_> = effects.iter().map(|effect| text(&effect["upgradeType"]).to_ascii_uppercase()).collect();
     for (category, keys) in [

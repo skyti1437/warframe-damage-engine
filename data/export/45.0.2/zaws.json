@@ -1,0 +1,571 @@
+{
+ "buildLabel": "45.0.2",
+ "grips": {
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFive": {
+   "baseSpeed": 0.917,
+   "damageBonus": 0,
+   "handed": "two",
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleOne",
+   "nameEn": "Jayap",
+   "nameZh": "加雅",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFive"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour": {
+   "baseSpeed": 1.0,
+   "damageBonus": -4,
+   "handed": "two",
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleSeven",
+   "nameEn": "Seekalla",
+   "nameZh": "希卡拉",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleOne": {
+   "baseSpeed": 1.0,
+   "damageBonus": -4,
+   "handed": "one",
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleSix",
+   "nameEn": "Peye",
+   "nameZh": "佩耶",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleOne"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleSix": {
+   "baseSpeed": 0.85,
+   "damageBonus": 14,
+   "handed": "two",
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleThree",
+   "nameEn": "Kroostra",
+   "nameZh": "克鲁斯塔",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleSix"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleThree": {
+   "baseSpeed": 0.85,
+   "damageBonus": 14,
+   "handed": "one",
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFour",
+   "nameEn": "Kwath",
+   "nameZh": "夸斯",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleThree"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleTwo": {
+   "baseSpeed": 0.917,
+   "damageBonus": 0,
+   "handed": "one",
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleFive",
+   "nameEn": "Laka",
+   "nameZh": "拉卡",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleTwo"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Handle/HandleNine": {
+   "baseSpeed": 0.783,
+   "damageBonus": 28,
+   "handed": "one",
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleTwo",
+   "nameEn": "Korb",
+   "nameZh": "科布",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Handle/HandleNine"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Handle/HandleTen": {
+   "baseSpeed": 0.783,
+   "damageBonus": 28,
+   "handed": "two",
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/HandleEight",
+   "nameEn": "Shtung",
+   "nameZh": "什通",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Handle/HandleTen"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Handles/InfestedHandleOne": {
+   "baseSpeed": 0.95,
+   "damageBonus": -2,
+   "handed": "one",
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/PlagueAkwinHandle",
+   "nameEn": "Plague Akwin",
+   "nameZh": "瘟疫阿克文",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Handles/InfestedHandleOne"
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Handles/InfestedHandleTwo": {
+   "baseSpeed": 0.883,
+   "damageBonus": 7,
+   "handed": "two",
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Handle/PlagueBokwinHandle",
+   "nameEn": "Plague Bokwin",
+   "nameZh": "瘟疫博克文",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Handles/InfestedHandleTwo"
+  }
+ },
+ "links": {
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceDamageI": {
+   "critChance": 0,
+   "damageBonus": 14,
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceTwo",
+   "nameEn": "Ruhang",
+   "nameZh": "如恒",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceDamageI",
+   "speedBonus": -0.067,
+   "statusChance": 0
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceDamageICritI": {
+   "critChance": 0.07,
+   "damageBonus": 14,
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceCritTwo",
+   "nameEn": "Vargeet Ruhang",
+   "nameZh": "瓦吉·如恒",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceDamageICritI",
+   "speedBonus": -0.067,
+   "statusChance": -0.04
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceDamageICritII": {
+   "critChance": 0.14,
+   "damageBonus": 14,
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceCritFour",
+   "nameEn": "Vargeet II Ruhang",
+   "nameZh": "瓦吉 II ·如恒",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceDamageICritII",
+   "speedBonus": -0.067,
+   "statusChance": -0.08
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceDamageII": {
+   "critChance": 0,
+   "damageBonus": 28,
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceFour",
+   "nameEn": "Ruhang II",
+   "nameZh": "如恒 II",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceDamageII",
+   "speedBonus": -0.133,
+   "statusChance": 0
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceDamageIICritI": {
+   "critChance": 0.07,
+   "damageBonus": 28,
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceCritSix",
+   "nameEn": "Vargeet Ruhang II",
+   "nameZh": "瓦吉·如恒 II",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceDamageIICritI",
+   "speedBonus": -0.133,
+   "statusChance": -0.04
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceDamageIIStatusI": {
+   "critChance": -0.04,
+   "damageBonus": 28,
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceStatusSix",
+   "nameEn": "Ekwana Ruhang II",
+   "nameZh": "厄克瓦纳·如恒 II",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceDamageIIStatusI",
+   "speedBonus": -0.133,
+   "statusChance": 0.07
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceDamageIStatusI": {
+   "critChance": -0.04,
+   "damageBonus": 14,
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceStatusTwo",
+   "nameEn": "Ekwana Ruhang",
+   "nameZh": "厄克瓦纳·如恒",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceDamageIStatusI",
+   "speedBonus": -0.067,
+   "statusChance": 0.07
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceDamageIStatusII": {
+   "critChance": -0.08,
+   "damageBonus": 14,
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceStatusFour",
+   "nameEn": "Ekwana II Ruhang",
+   "nameZh": "厄克瓦纳 II ·如恒",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceDamageIStatusII",
+   "speedBonus": -0.067,
+   "statusChance": 0.14
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedI": {
+   "critChance": 0,
+   "damageBonus": -4,
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceOne",
+   "nameEn": "Jai",
+   "nameZh": "贾依",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedI",
+   "speedBonus": 0.083,
+   "statusChance": 0
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedICritI": {
+   "critChance": 0.07,
+   "damageBonus": -4,
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceCritOne",
+   "nameEn": "Vargeet Jai",
+   "nameZh": "瓦吉·贾依",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedICritI",
+   "speedBonus": 0.083,
+   "statusChance": -0.04
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedICritII": {
+   "critChance": 0.14,
+   "damageBonus": -4,
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceCritThree",
+   "nameEn": "Vargeet II Jai",
+   "nameZh": "瓦吉 II ·贾依",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedICritII",
+   "speedBonus": 0.083,
+   "statusChance": -0.08
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedII": {
+   "critChance": 0,
+   "damageBonus": -8,
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceThree",
+   "nameEn": "Jai II",
+   "nameZh": "贾依 II",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedII",
+   "speedBonus": 0.167,
+   "statusChance": 0
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIICritI": {
+   "critChance": 0.07,
+   "damageBonus": -8,
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceCritFive",
+   "nameEn": "Vargeet Jai II",
+   "nameZh": "瓦吉·贾依 II",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIICritI",
+   "speedBonus": 0.167,
+   "statusChance": -0.04
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIIStatusI": {
+   "critChance": -0.04,
+   "damageBonus": -8,
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceStatusFive",
+   "nameEn": "Ekwana Jai II",
+   "nameZh": "厄克瓦纳·贾依 II",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIIStatusI",
+   "speedBonus": 0.167,
+   "statusChance": 0.07
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIStatusI": {
+   "critChance": -0.04,
+   "damageBonus": -4,
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceStatusOne",
+   "nameEn": "Ekwana Jai",
+   "nameZh": "厄克瓦纳·贾依",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIStatusI",
+   "speedBonus": 0.083,
+   "statusChance": 0.07
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIStatusII": {
+   "critChance": -0.08,
+   "damageBonus": -4,
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceStatusThree",
+   "nameEn": "Ekwana II Jai",
+   "nameZh": "厄克瓦纳 II ·贾依",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Balance/BalanceSpeedIStatusII",
+   "speedBonus": 0.083,
+   "statusChance": 0.14
+  }
+ },
+ "schemaVersion": 1,
+ "source": "warframe wiki (Zaw) — hand-frozen 2026-08-23; part paths, two-handed damage factors and dispositions from the client Packages.bin",
+ "strikes": {
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipFive": {
+   "critChance": 0.18,
+   "critMultiplier": 2.0,
+   "damage": {
+    "shares": {
+     "DT_IMPACT": 0.1,
+     "DT_PUNCTURE": 0.5,
+     "DT_SLASH": 0.4
+    },
+    "total": 224.0,
+    "types": {
+     "DT_IMPACT": 22.4,
+     "DT_PUNCTURE": 112.0,
+     "DT_SLASH": 89.6
+    }
+   },
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Head/RapierHead",
+   "nameEn": "Dehtat",
+   "nameZh": "铁花",
+   "omegaAttenuation": 1.25,
+   "oneHanded": "Rapier",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipFive",
+   "procChance": 0.18,
+   "rivenPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipFive",
+   "speedMod": 0.083,
+   "twoHanded": "Polearm",
+   "twoHandedDamageFactor": 1.09
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipFour": {
+   "critChance": 0.18,
+   "critMultiplier": 2.0,
+   "damage": {
+    "shares": {
+     "DT_IMPACT": 0.2,
+     "DT_PUNCTURE": 0.05,
+     "DT_SLASH": 0.75
+    },
+    "total": 230.0,
+    "types": {
+     "DT_IMPACT": 46.0,
+     "DT_PUNCTURE": 11.5,
+     "DT_SLASH": 172.5
+    }
+   },
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Head/MacheteHead",
+   "nameEn": "Cyath",
+   "nameZh": "镰刃",
+   "omegaAttenuation": 1.0,
+   "oneHanded": "Machete",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipFour",
+   "procChance": 0.18,
+   "rivenPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipFour",
+   "speedMod": 0.0,
+   "twoHanded": "Polearm",
+   "twoHandedDamageFactor": 1.08
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipOne": {
+   "critChance": 0.18,
+   "critMultiplier": 2.0,
+   "damage": {
+    "shares": {
+     "DT_IMPACT": 0.05,
+     "DT_PUNCTURE": 0.6,
+     "DT_SLASH": 0.35
+    },
+    "total": 224.0,
+    "types": {
+     "DT_IMPACT": 11.2,
+     "DT_PUNCTURE": 134.4,
+     "DT_SLASH": 78.4
+    }
+   },
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Head/WeaponCaneSwordHead",
+   "nameEn": "Balla",
+   "nameZh": "舞刺",
+   "omegaAttenuation": 0.80000001,
+   "oneHanded": "Dagger",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipOne",
+   "procChance": 0.18,
+   "rivenPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipOne",
+   "speedMod": 0.083,
+   "twoHanded": "Staff",
+   "twoHandedDamageFactor": 1.0
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipSix": {
+   "critChance": 0.18,
+   "critMultiplier": 2.0,
+   "damage": {
+    "shares": {
+     "DT_IMPACT": 0.7,
+     "DT_SLASH": 0.3
+    },
+    "total": 234.0,
+    "types": {
+     "DT_IMPACT": 163.8,
+     "DT_SLASH": 70.2
+    }
+   },
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Head/HeavyBladeHead",
+   "nameEn": "Kronsh",
+   "nameZh": "碎骨",
+   "omegaAttenuation": 1.3,
+   "oneHanded": "Machete",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipSix",
+   "procChance": 0.18,
+   "rivenPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipSix",
+   "speedMod": -0.067,
+   "twoHanded": "Polearm",
+   "twoHandedDamageFactor": 1.0700001
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipThree": {
+   "critChance": 0.18,
+   "critMultiplier": 2.0,
+   "damage": {
+    "shares": {
+     "DT_IMPACT": 0.25,
+     "DT_PUNCTURE": 0.35,
+     "DT_SLASH": 0.4
+    },
+    "total": 224.0,
+    "types": {
+     "DT_IMPACT": 56.0,
+     "DT_PUNCTURE": 78.4,
+     "DT_SLASH": 89.6
+    }
+   },
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Head/SwordHead",
+   "nameEn": "Mewan",
+   "nameZh": "苏斫",
+   "omegaAttenuation": 1.15,
+   "oneHanded": "Sword",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipThree",
+   "procChance": 0.18,
+   "rivenPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipThree",
+   "speedMod": -0.067,
+   "twoHanded": "Polearm",
+   "twoHandedDamageFactor": 1.09
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipTwo": {
+   "critChance": 0.18,
+   "critMultiplier": 2.0,
+   "damage": {
+    "shares": {
+     "DT_IMPACT": 0.1,
+     "DT_PUNCTURE": 0.4,
+     "DT_SLASH": 0.5
+    },
+    "total": 224.0,
+    "types": {
+     "DT_IMPACT": 22.4,
+     "DT_PUNCTURE": 89.6,
+     "DT_SLASH": 112.0
+    }
+   },
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Head/StaffHead",
+   "nameEn": "Ooltha",
+   "nameZh": "棍击",
+   "omegaAttenuation": 1.3,
+   "oneHanded": "Sword",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipTwo",
+   "procChance": 0.18,
+   "rivenPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Tip/TipTwo",
+   "speedMod": 0.0,
+   "twoHanded": "Staff",
+   "twoHandedDamageFactor": 1.0
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipEleven": {
+   "critChance": 0.18,
+   "critMultiplier": 2.0,
+   "damage": {
+    "shares": {
+     "DT_IMPACT": 0.15,
+     "DT_PUNCTURE": 0.35,
+     "DT_SLASH": 0.5
+    },
+    "total": 309.0,
+    "types": {
+     "DT_IMPACT": 46.4,
+     "DT_PUNCTURE": 108.1,
+     "DT_SLASH": 154.5
+    }
+   },
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Head/ScytheHead",
+   "nameEn": "Dokrahm",
+   "nameZh": "重割",
+   "omegaAttenuation": 0.75,
+   "oneHanded": "Scythe",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipEleven",
+   "procChance": 0.18,
+   "rivenPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipEleven",
+   "speedMod": 0.083,
+   "twoHanded": "Heavy Blade",
+   "twoHandedDamageFactor": 0.93000001
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipNine": {
+   "critChance": 0.2,
+   "critMultiplier": 2.0,
+   "damage": {
+    "shares": {
+     "DT_IMPACT": 0.1,
+     "DT_PUNCTURE": 0.25,
+     "DT_SLASH": 0.65
+    },
+    "total": 226.0,
+    "types": {
+     "DT_IMPACT": 22.6,
+     "DT_PUNCTURE": 56.5,
+     "DT_SLASH": 146.9
+    }
+   },
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Head/KatanaHead",
+   "nameEn": "Sepfahn",
+   "nameZh": " sep",
+   "omegaAttenuation": 0.69999999,
+   "oneHanded": "Nikana",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipNine",
+   "procChance": 0.2,
+   "rivenPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipNine",
+   "speedMod": 0.0,
+   "twoHanded": "Staff",
+   "twoHandedDamageFactor": 1.0
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipTen": {
+   "critChance": 0.18,
+   "critMultiplier": 2.0,
+   "damage": {
+    "shares": {
+     "DT_IMPACT": 0.6,
+     "DT_PUNCTURE": 0.05,
+     "DT_SLASH": 0.35
+    },
+    "total": 234.0,
+    "types": {
+     "DT_IMPACT": 140.4,
+     "DT_PUNCTURE": 11.7,
+     "DT_SLASH": 81.9
+    }
+   },
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Head/HammerHead",
+   "nameEn": "Rabvee",
+   "nameZh": "锤锋",
+   "omegaAttenuation": 1.3,
+   "oneHanded": "Machete",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipTen",
+   "procChance": 0.18,
+   "rivenPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee02/Tip/TipTen",
+   "speedMod": -0.067,
+   "twoHanded": "Hammer",
+   "twoHandedDamageFactor": 1.08
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipOne": {
+   "critChance": 0.22,
+   "critMultiplier": 2.2,
+   "damage": {
+    "shares": {
+     "DT_IMPACT": 0.1408,
+     "DT_PUNCTURE": 0.3286,
+     "DT_SLASH": 0.23,
+     "DT_VIRAL": 0.3005
+    },
+    "total": 213.0,
+    "types": {
+     "DT_IMPACT": 30.0,
+     "DT_PUNCTURE": 70.0,
+     "DT_SLASH": 49.0,
+     "DT_VIRAL": 64.0
+    }
+   },
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Head/PlagueKripathHead",
+   "nameEn": "Plague Kripath",
+   "nameZh": "瘟疫克锐派",
+   "omegaAttenuation": 0.64999998,
+   "oneHanded": "Rapier",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipOne",
+   "procChance": 0.18,
+   "rivenPath": "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipOne",
+   "speedMod": 0.033,
+   "twoHanded": "Polearm",
+   "twoHandedDamageFactor": 1.08
+  },
+  "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipTwo": {
+   "critChance": 0.18,
+   "critMultiplier": 2.0,
+   "damage": {
+    "shares": {
+     "DT_IMPACT": 0.2876,
+     "DT_PUNCTURE": 0.1863,
+     "DT_SLASH": 0.2974,
+     "DT_VIRAL": 0.2288
+    },
+    "total": 306.0,
+    "types": {
+     "DT_IMPACT": 88.0,
+     "DT_PUNCTURE": 57.0,
+     "DT_SLASH": 91.0,
+     "DT_VIRAL": 70.0
+    }
+   },
+   "legacyPath": "/Lotus/Weapons/Ostron/Melee/ModularMelee01/Head/PlagueKeewarHead",
+   "nameEn": "Plague Keewar",
+   "nameZh": "瘟疫克瓦尔",
+   "omegaAttenuation": 0.89999998,
+   "oneHanded": "Scythe",
+   "path": "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipTwo",
+   "procChance": 0.22,
+   "rivenPath": "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipTwo",
+   "speedMod": -0.033,
+   "twoHanded": "Staff",
+   "twoHandedDamageFactor": 0.85000002
+  }
+ }
+}

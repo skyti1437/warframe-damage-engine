@@ -1,4 +1,4 @@
-"""打包并校验纯 Rust 独立运行包。"""
+"""Package and verify standalone Rust runtime bundles."""
 
 import argparse
 import hashlib
@@ -19,14 +19,12 @@ PLATFORMS = ("darwin-arm64", "linux-x86_64", "linux-arm64", "windows-x86_64")
 BINARY = "wfcore-server"
 RUNTIME = "rust-standalone"
 LEGACY_FINGERPRINT = "535ed49f5a51149d"
-RUNTIME_DIGEST = "0f47133f4bf39278"
+RUNTIME_DIGEST = "e2aef55bf17e5ade"
 FINGERPRINT = RUNTIME_DIGEST
-DATA_VERSION = "2026.08.13.13.24"
-UPSTREAM = "d62e4ae56387e241d512dcf9176f3bfd3d426de7"
-FROZEN_DATA_BUNDLE = ROOT / "downloads" / "portable-rust-darwin-arm64.zip"
-INCARNON_DEFAULTS = f"data/export/{DATA_VERSION}/incarnon_defaults.json"
+UPSTREAM_HASHES_PATH = ROOT / "tools" / "upstream-data-hashes.json"
+SOURCE_LOCK = "data/source-lock.json"
 MANIFEST = "manifest.json"
-ZIP_TIMESTAMP = (2026, 8, 13, 0, 0, 0)
+ZIP_TIMESTAMP = (2026, 12, 11, 0, 0, 0)
 LOCAL_BUILD_PATH = re.compile(
     rb"(?:/(?:Users|home|root)/[A-Za-z0-9_.-]+/|/(?:private/)?var/folders/"
     rb"|/(?:private/)?tmp/[A-Za-z0-9_.-]+/|[a-z]:[/\\](?:Users|home)[/\\])",
@@ -38,6 +36,24 @@ EXCLUDED_UPSTREAM = {
 }
 
 
+def active_data_version() -> str:
+    lock = json.loads((ROOT / SOURCE_LOCK).read_text(encoding="utf-8-sig"))
+    build = str(lock["activeBuild"])
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", build) or ".." in build:
+        raise ValueError(f"Invalid activeBuild in {SOURCE_LOCK}: {build!r}")
+    return build
+
+
+def _upstream_manifest() -> dict:
+    return json.loads(UPSTREAM_HASHES_PATH.read_text(encoding="utf-8"))
+
+
+DATA_VERSION = active_data_version() if (ROOT / SOURCE_LOCK).is_file() else ""
+UPSTREAM = str(_upstream_manifest()["upstream"]) if UPSTREAM_HASHES_PATH.is_file() else ""
+INCARNON_DEFAULTS = f"data/export/{DATA_VERSION}/incarnon_defaults.json" if DATA_VERSION else ""
+FROZEN_DATA_BUNDLE = ROOT / "downloads" / "portable-rust-darwin-arm64.zip"
+
+
 def native_platform():
     machine = platform.machine().lower()
     arch = {"aarch64": "arm64", "amd64": "x86_64"}.get(machine, machine)
@@ -46,37 +62,49 @@ def native_platform():
 
 def safe_relative(name):
     path = PurePosixPath(name)
-    if (not path.parts or path.is_absolute() or ".." in path.parts or path.as_posix() != name
-            or "\\" in name or ":" in name or any(ord(char) < 32 for char in name)):
-        raise ValueError(f"无效的运行包路径：{name!r}")
+    if (
+        not path.parts
+        or path.is_absolute()
+        or ".." in path.parts
+        or path.as_posix() != name
+        or "\\" in name
+        or ":" in name
+        or any(ord(char) < 32 for char in name)
+    ):
+        raise ValueError(f"Invalid bundle path: {name!r}")
     return path
 
 
 def frozen_data_hashes():
-    """从现行 Rust 运行包读取冻结数据摘要，供各平台复用。"""
-    with zipfile.ZipFile(FROZEN_DATA_BUNDLE) as archive:
-        reference = json.loads(archive.read(MANIFEST))
-    identity = (reference["runtime"], reference["upstream"], reference["dataVersion"])
-    if identity != (RUNTIME, UPSTREAM, DATA_VERSION):
-        raise ValueError("Rust 参考包的冻结数据来源不符")
-
-    names = reference["upstreamFiles"]
-    upstream_files = set(names)
-    if (len(names) != 42 or len(upstream_files) != 42
-            or EXCLUDED_UPSTREAM.intersection(upstream_files)
-            or INCARNON_DEFAULTS in upstream_files):
-        raise ValueError("Rust 参考包的上游清单不符")
-
+    """Return SHA-256 hashes of unchanged upstream data files fetched from UPSTREAM."""
+    doc = _upstream_manifest()
+    if doc.get("upstream") != UPSTREAM:
+        raise ValueError("Upstream revision mismatch in tools/upstream-data-hashes.json")
+    raw_files = doc.get("files")
+    if not isinstance(raw_files, dict) or not raw_files:
+        raise ValueError("Missing files mapping in tools/upstream-data-hashes.json")
     hashes = {}
-    for name in sorted(upstream_files | {INCARNON_DEFAULTS}):
+    for name, digest in sorted(raw_files.items()):
         safe_relative(name)
-        digest = reference["files"][name]
-        if not name.startswith("data/") or not re.fullmatch(r"[0-9a-f]{64}", digest):
-            raise ValueError(f"无效的冻结数据条目：{name!r}")
-        hashes[name] = digest
-    if len(hashes) != 43:
-        raise ValueError("独立服务需要 42 个上游文件和随包的灵化默认路线")
+        if (
+            not name.startswith("data/")
+            or name.startswith("data/export/")
+            or name == SOURCE_LOCK
+            or name in EXCLUDED_UPSTREAM
+            or not re.fullmatch(r"[0-9a-f]{64}", str(digest))
+        ):
+            raise ValueError(f"Invalid upstream data entry: {name!r}")
+        hashes[name] = str(digest)
     return hashes
+
+
+def bundled_export_files(build: str | None = None) -> tuple[str, ...]:
+    version = build or active_data_version()
+    export_root = ROOT / "data" / "export" / version
+    files = sorted(f"data/export/{version}/{path.name}" for path in export_root.glob("*.json"))
+    if not files or f"data/export/{version}/incarnon_defaults.json" not in files:
+        raise ValueError(f"Incomplete export snapshot under data/export/{version}")
+    return (SOURCE_LOCK, *files)
 
 
 def file_sha256(path):
@@ -89,12 +117,12 @@ def file_sha256(path):
 
 def require_sha256(name, actual, expected):
     if actual != expected:
-        raise ValueError(f"{name} 的 SHA-256 不符，期望 {expected}，实际 {actual}")
+        raise ValueError(f"SHA-256 mismatch for {name}: expected {expected}, got {actual}")
 
 
 def require_clean_payload(name, raw):
     if LOCAL_BUILD_PATH.search(raw):
-        raise ValueError(f"{name} 含构建机绝对路径，请使用发行构建入口重建")
+        raise ValueError(f"{name} contains a local build-machine path; rebuild via release entry point")
 
 
 def json_bytes(document):
@@ -106,7 +134,7 @@ def binary_name_for(target: str) -> str:
 
 
 def local_files_for(target: str):
-    return ("LICENSE", "THIRD_PARTY_NOTICES.md", INCARNON_DEFAULTS, binary_name_for(target))
+    return ("LICENSE", "THIRD_PARTY_NOTICES.md", *bundled_export_files(), binary_name_for(target))
 
 
 def file_mode(name, target):
@@ -115,19 +143,21 @@ def file_mode(name, target):
 
 def write_bundle(output, binary, target):
     frozen = frozen_data_hashes()
-    upstream_files = sorted(frozen.keys() - {INCARNON_DEFAULTS})
+    upstream_files = sorted(frozen.keys())
     files = {}
     for name in upstream_files:
         require_sha256(name, file_sha256(ROOT / name), frozen[name])
         files[name] = frozen[name]
 
     binary_name = binary_name_for(target)
-    payload = {name: (binary if name == binary_name else ROOT / name).read_bytes() for name in local_files_for(target)}
+    payload = {
+        name: (binary if name == binary_name else ROOT / name).read_bytes()
+        for name in local_files_for(target)
+    }
     for name, raw in payload.items():
         safe_relative(name)
         require_clean_payload(name, raw)
         files[name] = hashlib.sha256(raw).hexdigest()
-    require_sha256(INCARNON_DEFAULTS, files[INCARNON_DEFAULTS], frozen[INCARNON_DEFAULTS])
     manifest = {
         "runtime": RUNTIME,
         "binary": binary_name,
@@ -157,16 +187,16 @@ def verify_bundle(output, expected_manifest):
         with zipfile.ZipFile(output) as archive:
             members = archive.infolist()
             if [member.filename for member in members] != sorted((*local_files_for(target), MANIFEST)):
-                raise ValueError("运行包的 ZIP 条目不符")
+                raise ValueError("ZIP member list does not match expected bundle files")
             manifest = json.loads(archive.read(MANIFEST))
             if manifest != expected_manifest or manifest["binary"] != binary_name:
-                raise ValueError("运行包 manifest.json 不符")
+                raise ValueError("Bundle manifest.json mismatch")
             for member in members:
                 name = member.filename
                 dest = root / safe_relative(name)
                 mode = file_mode(name, target)
                 if member.external_attr >> 16 != (stat.S_IFREG | mode):
-                    raise ValueError(f"运行包的文件类型或权限不符：{name}")
+                    raise ValueError(f"Unexpected ZIP entry mode for {name}")
                 raw = archive.read(member)
                 require_clean_payload(name, raw)
                 if name != MANIFEST:
@@ -183,30 +213,41 @@ def verify_bundle(output, expected_manifest):
             shutil.copyfile(ROOT / path, dest)
             require_sha256(name, file_sha256(dest), manifest["files"][name])
 
-        probe = subprocess.run([str(root / binary_name), "--probe"], cwd=root, capture_output=True, encoding="utf-8", timeout=60)
+        probe = subprocess.run(
+            [str(root / binary_name), "--probe"],
+            cwd=root,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=60,
+        )
         if probe.returncode != 0:
-            raise ValueError(f"wfcore-server --probe 退出码 {probe.returncode}：{probe.stderr.strip()}")
+            raise ValueError(f"wfcore-server --probe exited {probe.returncode}: {probe.stderr.strip()}")
         health = json.loads(probe.stdout)
-        expected = {"ok": True, "buildLabel": DATA_VERSION, "engineFingerprint": FINGERPRINT, "schemaVersion": 3}
+        expected = {
+            "ok": True,
+            "buildLabel": DATA_VERSION,
+            "engineFingerprint": FINGERPRINT,
+            "schemaVersion": 3,
+        }
         if health != expected or health["ok"] is not True or type(health["schemaVersion"]) is not int:
-            raise ValueError(f"wfcore-server --probe 响应不符：{health!r}")
+            raise ValueError(f"wfcore-server --probe mismatch: {health!r}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--platform", choices=PLATFORMS, help="目标平台，默认按本机推断")
+    parser.add_argument("--platform", choices=PLATFORMS, help="Target platform (defaults to host)")
     parser.add_argument("--binary", type=Path)
-    parser.add_argument("--output", type=Path, help="ZIP 输出路径，默认在临时目录创建")
-    parser.add_argument("--metadata-out", type=Path, help="可选的产物元数据 JSON 路径")
-    parser.add_argument("--verify", action="store_true", help="隔离解包、补齐并校验数据，运行本机 --probe")
+    parser.add_argument("--output", type=Path, help="Output ZIP path")
+    parser.add_argument("--metadata-out", type=Path, help="Optional metadata JSON output path")
+    parser.add_argument("--verify", action="store_true", help="Extract, verify hashes, and run --probe")
     args = parser.parse_args()
 
     host = native_platform()
     target = args.platform or host
     if target not in PLATFORMS:
-        parser.error(f"不支持的本机平台 {host}，请用 --platform 指定目标平台")
+        parser.error(f"Unsupported host platform {host}; pass --platform")
     if args.verify and target != host:
-        parser.error(f"--verify 仅能在目标平台上执行（目标 {target}，本机 {host}）")
+        parser.error(f"--verify requires host platform match (target {target}, host {host})")
 
     binary = args.binary or ROOT / "rust/target/release" / binary_name_for(target)
     try:
@@ -214,7 +255,7 @@ def main():
         destinations = [output, args.metadata_out] if args.metadata_out is not None else [output]
         resolved = {path.resolve() for path in destinations}
         if len(resolved) != len(destinations) or binary.resolve() in resolved:
-            raise ValueError("ZIP、元数据和输入二进制必须使用不同路径")
+            raise ValueError("ZIP, metadata, and binary paths must be distinct")
 
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".package-rust-", dir=output.parent) as staging:
@@ -230,7 +271,7 @@ def main():
             args.metadata_out.parent.mkdir(parents=True, exist_ok=True)
             args.metadata_out.write_bytes(json_bytes(metadata))
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
-        parser.exit(1, f"打包失败：{error}\n")
+        parser.exit(1, f"Packaging failed: {error}\n")
 
     print(f"{output.resolve()} ({metadata['size']} bytes, SHA-256 {metadata['sha256']})")
     return 0

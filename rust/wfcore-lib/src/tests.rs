@@ -9,6 +9,7 @@ fn replay_damage_type_ids_and_custom_names_survive_cloning() {
         "DT_FIRE", "DT_FREEZE", "DT_GAS", "DT_EXPLOSION", "DT_VIRAL", "DT_CORROSIVE", "DT_MAGNETIC",
         "DT_PUNCTURE", "DT_ELECTRICITY", "DT_SLASH", "DT_CINEMATIC", "DT_VOID", "DT_RADIANT",
         "DT_IMPACT", "DT_POISON", "DT_SENTIENT", "DT_RADIATION",
+        "DT_TAU_IMPACT", "DT_TAU_PUNCTURE", "DT_TAU_SLASH",
     ];
     let mut types = replay::Types::new();
     for (id, name) in builtin.into_iter().enumerate() {
@@ -17,13 +18,14 @@ fn replay_damage_type_ids_and_custom_names_survive_cloning() {
         assert_eq!(types.id(name), id);
         assert_eq!(types.name(id), name);
     }
-    assert_eq!(types.id("DT_CUSTOM"), 17);
+    let next = builtin.len() as replay::D;
+    assert_eq!(types.id("DT_CUSTOM"), next);
     let mut snapshot = types.clone();
-    assert_eq!(snapshot.id("DT_CUSTOM"), 17);
-    assert_eq!(snapshot.name(17), "DT_CUSTOM");
-    assert_eq!(snapshot.id("DT_SNAPSHOT"), 18);
+    assert_eq!(snapshot.id("DT_CUSTOM"), next);
+    assert_eq!(snapshot.name(next), "DT_CUSTOM");
+    assert_eq!(snapshot.id("DT_SNAPSHOT"), next + 1);
     assert_eq!(types.get("DT_SNAPSHOT"), None);
-    assert_eq!(types.id("DT_OTHER"), 18);
+    assert_eq!(types.id("DT_OTHER"), next + 1);
     assert_eq!(snapshot.get("DT_OTHER"), None);
 }
 
@@ -285,4 +287,109 @@ fn energy_stack_precedes_coincident_sample_and_sample_precedes_next_shot() {
     assert_eq!(coincident, [(1.0, vec![1.0], 1), (2.0, vec![2.0], 2)]);
     assert_eq!(result.totals, reference.totals);
     assert_eq!(result.totals, [40.0, 0.0, 0.0, 0.0, 0.0]);
+}
+
+#[test]
+fn tau_compounds_use_the_first_positive_physical_mod_after_primary_elements() {
+    use crate::co::{apply_elements, Dict, Elements};
+
+    let mut types = replay::Types::new();
+    let mut id = |name| types.id(name);
+    let (impact, puncture, slash) = (id("DT_IMPACT"), id("DT_PUNCTURE"), id("DT_SLASH"));
+    let (heat, cold, electricity, poison) = (id("DT_FIRE"), id("DT_FREEZE"), id("DT_ELECTRICITY"), id("DT_POISON"));
+    let (tau, bind, marrow, rend) = (id("DT_SENTIENT"), id("DT_TAU_IMPACT"), id("DT_TAU_PUNCTURE"), id("DT_TAU_SLASH"));
+    let blast = id("DT_EXPLOSION");
+    let elements = Elements {
+        physical: [impact, puncture, slash], base: [heat, cold, electricity, poison],
+        tau, tau_compounds: [bind, marrow, rend], electricity, radiation: id("DT_RADIATION"),
+        combos: vec![(heat, cold, blast)],
+    };
+    let physical = Dict(vec![(impact, 40.0), (slash, 60.0)]);
+    let apply = |base: &Dict, mods: &[(_, _)]| apply_elements(base, 100.0, mods, &[], &elements);
+    let tau_mod = (Some(tau), 0.9);
+    let impact_mod = (Some(impact), 1.8);
+    let slash_mod = (Some(slash), 1.8);
+    let puncture_mod = (Some(puncture), 1.8);
+
+    let pure_tau = apply(&physical, &[tau_mod]);
+    assert_eq!(pure_tau.get(tau), Some(90.0));
+    assert_eq!(pure_tau.get(impact), Some(40.0));
+
+    for mods in [
+        [tau_mod, puncture_mod, impact_mod, slash_mod],
+        [puncture_mod, impact_mod, slash_mod, tau_mod],
+    ] {
+        let damage = apply(&physical, &mods);
+        assert_eq!(damage.get(bind), Some(202.0));
+        assert_eq!(damage.get(slash), Some(168.0));
+        assert_eq!(damage.get(tau), None);
+    }
+    let damage = apply(&physical, &[slash_mod, tau_mod, impact_mod, (Some(heat), 0.6), (Some(cold), 0.9)]);
+    assert_eq!(damage.get(rend), Some(258.0));
+    assert_eq!(damage.get(impact), Some(112.0));
+    assert_eq!(damage.get(blast), Some(150.0));
+
+    let elemental = Dict(vec![(heat, 100.0)]);
+    let damage = apply(&elemental, &[impact_mod, tau_mod]);
+    assert_eq!(damage.get(tau), Some(90.0));
+    assert_eq!(damage.get(bind), None);
+}
+
+#[test]
+fn tau_statuses_have_independent_presence_and_normal_and_vip_caps() {
+    struct LiveTypes(std::cell::RefCell<Vec<f64>>);
+    impl replay::ReplayProvider for LiveTypes {
+        fn resolve(&self, input: replay::ResolveInput) -> replay::ReplayResult<(usize, Option<usize>)> {
+            if let Some(count) = input.live_types {
+                self.0.borrow_mut().push(count);
+            }
+            Ok((0, None))
+        }
+
+        fn stats(&self, object: usize, context: &mut replay::ViewContext<'_>) -> replay::ReplayResult<replay::Stats> {
+            FixedWeapon.stats(object, context)
+        }
+    }
+
+    let provider = LiveTypes(Default::default());
+    for (vip, expected) in [(false, [10.0, 10.0, 8.0, 10.0]), (true, [4.0, 4.0, 4.0, 4.0])] {
+        let mut input = replay_input();
+        input.vip_status_caps = vip;
+        input.live_types_enabled = true;
+        input.forced_procs = ["DT_SENTIENT", "DT_TAU_IMPACT", "DT_TAU_PUNCTURE", "DT_TAU_SLASH"]
+            .map(|name| (input.types.id(name), 12.0)).to_vec();
+        input.tables.forced_procs = input.forced_procs.clone();
+        let replay = replay::trajectory_sampled(input, &provider).unwrap();
+        assert!(replay.samples.iter().any(|sample| sample.tau_stacks == expected));
+        assert!(provider.0.borrow().contains(&4.0));
+        assert_eq!(replay.details.unwrap().proc_counts.len(), 4);
+    }
+}
+
+#[test]
+fn tau_compound_statuses_expire_after_eight_seconds() {
+    struct SlowWeapon;
+    impl replay::ReplayProvider for SlowWeapon {
+        fn resolve(&self, input: replay::ResolveInput) -> replay::ReplayResult<(usize, Option<usize>)> {
+            FixedWeapon.resolve(input)
+        }
+
+        fn stats(&self, object: usize, context: &mut replay::ViewContext<'_>) -> replay::ReplayResult<replay::Stats> {
+            let mut stats = FixedWeapon.stats(object, context)?;
+            stats.fire_rate = 0.1;
+            stats.core.fire_rate = 0.1;
+            Ok(stats)
+        }
+    }
+
+    let mut input = replay_input();
+    input.window = 9.0;
+    input.rate = 0.1;
+    input.forced_procs = ["DT_SENTIENT", "DT_TAU_IMPACT", "DT_TAU_PUNCTURE", "DT_TAU_SLASH"]
+        .map(|name| (input.types.id(name), 1.0)).to_vec();
+    input.tables.forced_procs = input.forced_procs.clone();
+    let result = replay::trajectory_sampled(input, &SlowWeapon).unwrap();
+    assert_eq!(result.attacks, 1);
+    assert!(result.samples.iter().any(|point| point.time > 7.5 && point.time < 8.0 && point.tau_stacks == [1.0; 4]));
+    assert!(result.samples.iter().filter(|point| point.time > 8.0).all(|point| point.tau_stacks == [0.0; 4]));
 }

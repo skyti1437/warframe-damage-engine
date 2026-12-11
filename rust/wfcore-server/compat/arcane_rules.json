@@ -1,5 +1,9 @@
 {
   "supplements": {
+    "/Lotus/Upgrades/CosmeticEnhancers/Offensive/DamageOGWhileInvisIncreaseCrit": {"update45": {"kind": "darkshot", "critChancePerRank": 0.5, "duration": 4}},
+    "/Lotus/Upgrades/CosmeticEnhancers/Offensive/ShotgunCrossBuff": {"update45": {"kind": "chipflip", "thresholdAtRankZero": 8, "bonus": 2, "duration": 4}},
+    "/Lotus/Upgrades/CosmeticEnhancers/Offensive/ConsumeOGtoIncreaseDamage": {"update45": {"kind": "dauntless", "costPerRank": 3, "flatPerCost": 2}},
+    "/Lotus/Upgrades/CosmeticEnhancers/Offensive/RandomProcsOnCombo": {"update45": {"kind": "scourge", "countAtRankZero": 2, "chance": 0.15}},
     "/Lotus/Upgrades/CosmeticEnhancers/Offensive/AmmoEfficiencyOnPistolHeadshot": {"support":{"complete":false,"manualState":true,"totalEffects":2,"weaponEffects":1,"runtimeAdapter":false}},
     "/Lotus/Upgrades/CosmeticEnhancers/Offensive/AmmoEfficiencyOnSliding": {"support":{"complete":false,"manualState":true,"totalEffects":1,"weaponEffects":1,"runtimeAdapter":true}},
     "/Lotus/Upgrades/CosmeticEnhancers/Offensive/CorrosiveMeleePerAbilityCast": {"support":{"complete":true,"manualState":true,"totalEffects":1,"weaponEffects":1,"runtimeAdapter":true}},
@@ -18,6 +22,10 @@
     "/Lotus/Upgrades/CosmeticEnhancers/Zariman/SecondaryOnOvershieldCritChance": {"support":{"complete":true,"manualState":true,"totalEffects":1,"weaponEffects":1,"runtimeAdapter":true}}
   },
   "rules": {
+    "/Lotus/Upgrades/CosmeticEnhancers/Offensive/DamageOGWhileInvisIncreaseCrit": {"event": {"kind": "darkshot", "condition": "Damage enemy Overguard while invisible", "note": "The critical chance buff expires after 4 seconds at every rank."}},
+    "/Lotus/Upgrades/CosmeticEnhancers/Offensive/ShotgunCrossBuff": {"event": {"kind": "chipflip", "condition": "Hit enough weak points or body locations in one shot", "note": "The per-shot and cumulative thresholds both scale with rank."}},
+    "/Lotus/Upgrades/CosmeticEnhancers/Offensive/ConsumeOGtoIncreaseDamage": {"event": {"kind": "dauntless", "condition": "Hit while you have enough Overguard", "note": "Set combatState.selfOverguard to supply starting Overguard."}},
+    "/Lotus/Upgrades/CosmeticEnhancers/Offensive/RandomProcsOnCombo": {"event": {"kind": "scourge", "condition": "Direct melee hit below 5x combo", "note": "Random status effects are evaluated as expected applications."}},
     "/Lotus/Upgrades/CosmeticEnhancers/Defensive/CritChanceOnDamage": {"controls":{"force":true,"forceStacks":1,"stacks":null,"stackLabel":"层数","note":"触发条件无法在解算中模拟，默认不计入；需要时点「强制触发」。","model":"manual"},"scopes":[{"validType":"","meleeOnly":false}],"event":null},
     "/Lotus/Upgrades/CosmeticEnhancers/Offensive/AbilityHeatProcsGiveCritChance": {"controls":{"force":true,"forceStacks":50,"stacks":50,"stackLabel":"层数","note":"触发条件无法在解算中模拟，默认不计入；需要时点「强制触发」。","model":"manual"},"scopes":[{"validType":"","meleeOnly":false}],"event":null},
     "/Lotus/Upgrades/CosmeticEnhancers/Offensive/AmmoEfficiencyOnPistolHeadshot": {"controls":{"force":true,"forceStacks":1,"stacks":null,"stackLabel":"层数","note":"","model":"events"},"scopes":[{"validType":"/Lotus/Weapons/Tenno/Pistol/LotusPistol","meleeOnly":false}],"event":null},

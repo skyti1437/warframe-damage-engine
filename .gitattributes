@@ -1,3 +1,5 @@
 # The runtime fingerprint includes the exact bytes of the embedded rules.
 rust/wfcore-server/compat/*.json text eol=lf
+data/source-lock.json text eol=lf
+data/export/45.0.2/*.json text eol=lf
 THIRD_PARTY_NOTICES.md text eol=lf

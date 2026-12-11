@@ -26,7 +26,9 @@ pub(super) fn rows(data: &EngineData) -> Vec<Value> {
         let compatibility = text(&arcane["compatibility"]);
         let slot_kind = if compatibility.contains("PlayerPowerSuit") { "warframe" } else { "weapon" };
         let max_rank = arcane["maxRank"].as_i64().unwrap_or_default().max(0);
-        let official: Vec<_> = array(&arcane["effectsZhByRank"]).iter().map(official_lines).collect();
+        let localized = array(&arcane["effectsZhByRank"]);
+        let official: Vec<_> = if localized.is_empty() { array(&arcane["effectsEnByRank"]) } else { localized }
+            .iter().map(official_lines).collect();
         let mut effect = official.last().map(|lines| lines.join("\n"))
             .unwrap_or_else(|| effect_summary(arcane, strings, max_rank));
         let mut condition = text(&strings[text(&trigger["conditionTag"])]).to_owned();
@@ -85,7 +87,7 @@ pub(super) fn rows(data: &EngineData) -> Vec<Value> {
             "descriptionSource": arcane["descriptionSource"],
             "trigger": {"chance": trigger["chance"], "duration": trigger["duration"], "maxStacks": trigger["maxStacks"],
                 "conditionTag": trigger["conditionTag"], "conditionZh": condition},
-            "complete": !status_event && truth(&support["complete"]),
+            "complete": (!status_event || arcane["update45"].is_object()) && truth(&support["complete"]),
             "runtime": truth(&arcane["runtimeScripts"]) && controls["model"] != "runtime-adapter",
             "stateControls": controls, "weaponScopes": if slot_kind == "warframe" { &rule["scopes"] } else { &Value::Null },
             "effect": effect, "effectsZhByRank": levels, "description": description, "eventModel": event["kind"],

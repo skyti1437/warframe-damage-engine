@@ -294,7 +294,7 @@ pub(super) fn validate_combat_state(state: &Map<String, Value>) -> SimResult<()>
     validate_projectile_fields(state)?;
     validate_reserved_context(state)?;
     check_keys(state, &["gaugeChargingHeadshots", "channeling", "overshields", "frameArmor", "sprintMultiplier",
-        "energyPool", "frameShield", "aimGliding", "sliding", "infiniteAmmo", "zymosChildOverlap",
+        "energyPool", "frameShield", "selfOverguard", "aimGliding", "sliding", "infiniteAmmo", "zymosChildOverlap",
         "reinforcedBond", "tenaciousBond", "companion", "companionPlayerStacks",
         "incarnonMeleeActive", "nearbyEnemies", "nearbyRadius", "equippedWeapons", "emptySlots", "punchthroughTargets",
         "warframe", "companionLoadout",
@@ -309,7 +309,7 @@ pub(super) fn validate_combat_state(state: &Map<String, Value>) -> SimResult<()>
         "incarnonMeleeActive", "companion", "companionPlayerStacks"] {
         boolean(state.get(key), &format!("combatState.{key}"))?;
     }
-    for key in ["frameArmor", "frameShield", "sprintMultiplier", "energyPool", "energySpent", "nearbyRadius",
+    for key in ["frameArmor", "frameShield", "selfOverguard", "sprintMultiplier", "energyPool", "energySpent", "nearbyRadius",
         "selfShieldBreakAt", "selfShieldBreakInterval", "selfOverguardBreakAt", "selfOverguardBreakInterval",
         "selfShieldHitAt", "selfShieldHitInterval", "equipFromPrimaryAt", "equipFromPrimaryInterval",
         "abilityUseAt", "abilityUseInterval"] {
@@ -584,7 +584,7 @@ fn enhancements(data: &EngineData, value: Option<&Value>, steel: bool, notes: &m
 pub(super) fn custom_target(value: &Value) -> SimResult<Value> {
     let raw = object(value, "defenseSnapshot")?;
     check_keys(raw, &["health", "armour", "armor", "shield", "healthType", "armourType", "armorType",
-        "shieldType", "baseLevel", "factionResistance"], "defenseSnapshot")?;
+        "shieldType", "baseLevel", "factionResistance", "mercyEligible", "vipStatusCaps"], "defenseSnapshot")?;
     for (key, alias) in [("armour", "armor"), ("armourType", "armorType")] {
         if let Some((a, b)) = raw.get(key).zip(raw.get(alias)) {
             if a != b && !(a.is_number() && b.is_number() && num(a) == num(b)) {
@@ -613,6 +613,8 @@ pub(super) fn custom_target(value: &Value) -> SimResult<Value> {
         "factionResistance": kind("factionResistance", "RK_GRINEER_FACTION")?,
         "baseLevel": integer(raw.get("baseLevel").unwrap_or(&zero), "defenseSnapshot.baseLevel", 0, 9999)?,
         "damageController": "custom",
+        "mercyEligible": boolean(raw.get("mercyEligible"), "defenseSnapshot.mercyEligible")?,
+        "vipStatusCaps": boolean(raw.get("vipStatusCaps"), "defenseSnapshot.vipStatusCaps")?,
         "hitProxies": [{"bone":"GAME_C1_HEAD", "part":"HEAD", "damageAtten":2.0, "criticalMultiplier":2.0}]
     }))
 }

@@ -367,8 +367,8 @@ mod tests {
         let catalog: Value = serde_json::from_slice(state.catalog_json()).unwrap();
         assert_eq!(catalog["buildLabel"], BUILD_LABEL);
         assert_eq!(catalog["schemaVersion"], 3);
-        assert_eq!(catalog["manualCounts"], json!({"mods": 406, "arcanes": 68, "enemies": 1351}));
-        for (name, count) in [("weapons", 684), ("manualMods", 406), ("arcanes", 68), ("enemies", 1351)] {
+        assert_eq!(catalog["manualCounts"], json!({"mods": 429, "arcanes": 72, "enemies": 1351}));
+        for (name, count) in [("weapons", 690), ("manualMods", 429), ("arcanes", 72), ("enemies", 1351)] {
             assert_eq!(catalog[name].as_array().unwrap().len(), count);
         }
         assert!(catalog["stances"].as_array().is_some_and(|rows| !rows.is_empty()));
@@ -380,6 +380,193 @@ mod tests {
         assert_eq!(state.data.weapon(burston).unwrap()["nameEn"], "Burston Prime");
         assert!(state.data.riven_templates["templates"].is_array());
         assert!(state.data.incarnon_defaults["strategies"].is_object());
+    }
+
+    const UPDATE45_RIFLE: &str = "/Lotus/Weapons/Grineer/LongGuns/BurstRifle/GrnBurstRifle";
+    const UPDATE45_SHOTGUN: &str = "/Lotus/Weapons/Tenno/LongGuns/PrimeRauta/PrimeRauta";
+    const UPDATE45_MELEE: &str = "/Lotus/Weapons/Tenno/Melee/Swords/PrimeVitrica/PrimeVitrica";
+    const UPDATE45_SECONDARY: &str = "/Lotus/Powersuits/Brysko/BryskoRevolver";
+    const SENSATE_ROUNDS: &str = "/Lotus/Upgrades/Mods/Rifle/WeaponTauDamageMod";
+    const CRASH_COURSE: &str = "/Lotus/Upgrades/Mods/Rifle/WeaponEventRifleImpactDamageMod";
+    const PIERCING_CALIBER: &str = "/Lotus/Upgrades/Mods/Rifle/WeaponEventPunctureDamageMod";
+    const FANGED_FUSILLADE: &str = "/Lotus/Upgrades/Mods/Rifle/WeaponEventSlashDamageMod";
+
+    fn update45_request(weapon: &str) -> Value {
+        json!({
+            "weapon": weapon, "damageModel": "custom", "level": 1, "windowSeconds": 2.0,
+            "defenseSnapshot": {"health": 1_000_000, "baseLevel": 1,
+                "healthType": "RK_OBJECT", "armourType": "RK_OBJECT", "shieldType": "RK_OBJECT"}
+        })
+    }
+
+    fn update45_response(input: &Value, status: u16) -> Value {
+        let bytes = serde_json::to_vec(input).unwrap();
+        let reply = state().dispatch(&Method::Post, "/api/simulate", Some(&bytes.len().to_string()), &bytes[..]);
+        assert_eq!(reply.status, status, "{}", String::from_utf8_lossy(&reply.body));
+        serde_json::from_slice(&reply.body).unwrap()
+    }
+
+    #[test]
+    fn update45_tau_physical_coalescing_obeys_explicit_mod_slots() {
+        let mut input = update45_request(UPDATE45_RIFLE);
+        input["mods"] = json!([{"path": SENSATE_ROUNDS}]);
+        let pure_tau = update45_response(&input, 200);
+        assert!((pure_tau["moddedStats"]["damageTypes"]["DT_SENTIENT"].as_f64().unwrap() - 27.0).abs() < 1e-8);
+        assert!(pure_tau["moddedStats"]["damageTypes"]["DT_TAU_IMPACT"].is_null());
+
+        for tau_slot in [0, 7] {
+            input["mods"] = json!([
+                {"path": PIERCING_CALIBER, "slot": 4},
+                {"path": SENSATE_ROUNDS, "slot": tau_slot},
+                {"path": CRASH_COURSE, "slot": 2}
+            ]);
+            let report = update45_response(&input, 200);
+            let types = &report["moddedStats"]["damageTypes"];
+            assert!(types["DT_SENTIENT"].is_null());
+            assert!(types["DT_IMPACT"].is_null());
+            assert!(types["DT_TAU_IMPACT"].as_f64().unwrap() > 0.0);
+            assert!(types["DT_PUNCTURE"].as_f64().unwrap() > 0.0);
+        }
+
+        input["mods"] = json!([
+            {"path": SENSATE_ROUNDS, "slot": 7}, {"path": CRASH_COURSE, "slot": 4},
+            {"path": PIERCING_CALIBER, "slot": 2},
+            {"path": "/Lotus/Upgrades/Mods/Rifle/WeaponFireDamageMod", "slot": 5},
+            {"path": "/Lotus/Upgrades/Mods/Rifle/WeaponFreezeDamageMod", "slot": 6}
+        ]);
+        let report = update45_response(&input, 200);
+        let types = &report["moddedStats"]["damageTypes"];
+        assert!(types["DT_TAU_PUNCTURE"].as_f64().unwrap() > 0.0);
+        assert!(types["DT_IMPACT"].as_f64().unwrap() > 0.0);
+        assert!(types["DT_EXPLOSION"].as_f64().unwrap() > 0.0);
+        let elemental = "/Lotus/Weapons/Corpus/LongGuns/CrpFreezeRay/CrpFreezeRayRifle";
+        input = update45_request(elemental);
+        input["mods"] = json!([{"path": SENSATE_ROUNDS}, {"path": CRASH_COURSE}]);
+        let report = update45_response(&input, 200);
+        assert!(report["moddedStats"]["damageTypes"]["DT_SENTIENT"].as_f64().unwrap() > 0.0);
+        assert!(report["moddedStats"]["damageTypes"]["DT_TAU_IMPACT"].is_null());
+    }
+
+    #[test]
+    fn update45_physical_mod_values_and_puncture_crit_cap() {
+        let mut input = update45_request(UPDATE45_RIFLE);
+        input["forcedProcs"] = json!({"DT_PUNCTURE": 6});
+        let baseline = update45_response(&input, 200);
+        for (path, channel, base_scale, duration) in [
+            (PIERCING_CALIBER, "DT_PUNCTURE", 1.0, 1.0),
+            (CRASH_COURSE, "DT_IMPACT", 1.6, 1.0),
+            (FANGED_FUSILLADE, "DT_SLASH", 1.0, 1.45),
+        ] {
+            input["mods"] = json!([{"path": path}]);
+            let report = update45_response(&input, 200);
+            let stats = &report["moddedStats"];
+            let damage = baseline["moddedStats"]["damageTypes"][channel].as_f64().unwrap();
+            assert!((stats["damageTypes"][channel].as_f64().unwrap() - damage * base_scale * 2.8).abs() < 1e-5);
+            assert!((stats["proc_duration_multiplier"].as_f64().unwrap() - duration).abs() < 1e-8);
+            let cap = if path == PIERCING_CALIBER { 0.30 } else { 0.25 };
+            assert!(report["benchmarkTimeline"]["points"].as_array().unwrap().iter().any(|point| {
+                point["punctureCritChance"].as_f64().is_some_and(|value| (value - cap).abs() < 1e-8)
+            }));
+        }
+        input["mods"] = json!([{"path": PIERCING_CALIBER, "rank": 0}]);
+        assert_eq!(update45_response(&input, 200)["moddedStats"]["proc_max_stacks"]["DT_PUNCTURE"], 1.0);
+    }
+
+    #[test]
+    fn update45_weakpoint_mercy_and_kinbound_mods() {
+        let mut rifle = update45_request(UPDATE45_RIFLE);
+        rifle["headshotChance"] = json!(1.0);
+        rifle["mods"] = json!([{"path": "/Lotus/Upgrades/Mods/Rifle/WeaponRifleWeakpointDamageMod"}]);
+        let focus = update45_response(&rifle, 200);
+        assert!((focus["moddedStats"]["weakpoint_damage_bonus"].as_f64().unwrap() - 1.8).abs() < 1e-8);
+        assert!(focus["headshotMix"]["head"]["perHit"].as_f64().unwrap()
+            > focus["headshotMix"]["body"]["perHit"].as_f64().unwrap());
+
+        rifle["windowSeconds"] = json!(6.0);
+        rifle["defenseSnapshot"]["health"] = json!(650.0);
+        rifle["mods"] = json!([{"path": "/Lotus/Upgrades/Mods/Rifle/WeaponWeakpointMercyKillRifleMod"}]);
+        let closed = update45_response(&rifle, 200);
+        assert_eq!(closed["moddedStats"]["mercy_weakpoint_damage"], 3.0);
+        rifle["defenseSnapshot"]["mercyEligible"] = json!(true);
+        let open = update45_response(&rifle, 200);
+        assert!(open["benchmarkTimeline"]["directWindow"].as_f64().unwrap()
+            > closed["benchmarkTimeline"]["directWindow"].as_f64().unwrap());
+
+        let mut shotgun = update45_request(UPDATE45_SHOTGUN);
+        shotgun["mods"] = json!([{"path": "/Lotus/Upgrades/Mods/Shotgun/WeaponWeakpointVoidStatusShotgunMod"}]);
+        let body = update45_response(&shotgun, 200);
+        assert!(body["benchmarkTimeline"]["procCounts"]["DT_VOID"].is_null());
+        shotgun["headshotChance"] = json!(1.0);
+        let weakpoint = update45_response(&shotgun, 200);
+        assert_eq!(weakpoint["moddedStats"]["weakpoint_void_proc_seconds"], 2.0);
+        assert!(weakpoint["benchmarkTimeline"]["procCounts"]["DT_VOID"].as_f64().unwrap() > 0.0);
+
+        let hornet = "/Lotus/Upgrades/Mods/Sets/Alliance/PistolAllianceModA";
+        let gunslinger = "/Lotus/Upgrades/Mods/Sets/Alliance/PistolAllianceModB";
+        let mut pistol = update45_request(UPDATE45_SECONDARY);
+        pistol["mods"] = json!([{"path": hornet}, {"path": gunslinger}]);
+        let kinbound = update45_response(&pistol, 200);
+        assert!((kinbound["moddedStats"]["faction_damage_multipliers"]["Sentient"].as_f64().unwrap()
+            - 1.825).abs() < 1e-8);
+        assert!((kinbound["moddedStats"]["base_damage_bracket"].as_f64().unwrap() - 3.75).abs() < 1e-8);
+        for (kinbound, normal) in [
+            (hornet, "/Lotus/Upgrades/Mods/Pistol/WeaponDamageAmountMod"),
+            (gunslinger, "/Lotus/Upgrades/Mods/Pistol/WeaponFireRateMod"),
+        ] {
+            pistol["mods"] = json!([{"path": kinbound}, {"path": normal}]);
+            update45_response(&pistol, 422);
+        }
+    }
+
+    #[test]
+    fn update45_weapons_and_arcanes_simulate_with_live_effects() {
+        for (weapon, name) in [
+            (UPDATE45_SHOTGUN, "Rauta Prime"), (UPDATE45_MELEE, "Vitrica Prime"),
+            ("/Lotus/Weapons/Sentients/SentBryskoShotgun/SentBryskoShotgunPlayer", "Vondar"),
+            ("/Lotus/Weapons/Sentients/SentEntTonfa/SentEntTonfaWeapon", "Dabormu"),
+            ("/Lotus/Weapons/Sentients/SentEntBryskoFists/SentEntBryskoFistWeaponPlayer", "Rain & Shine"),
+            (UPDATE45_SECONDARY, "Corecracker"),
+        ] {
+            let report = update45_response(&update45_request(weapon), 200);
+            assert_eq!(report["selection"]["weapon"]["nameEn"], name);
+            assert!(report["benchmarkTimeline"]["directWindow"].as_f64().unwrap() > 0.0);
+        }
+
+        let path = |name| format!("/Lotus/Upgrades/CosmeticEnhancers/Offensive/{name}");
+        let damage = |result: &Value| result["benchmarkTimeline"]["directWindow"].as_f64().unwrap();
+        let procs = |result: &Value| result["benchmarkTimeline"]["procCounts"].as_object().unwrap()
+            .values().filter_map(Value::as_f64).sum::<f64>();
+        let mut darkshot = update45_request(UPDATE45_RIFLE);
+        darkshot["enemyEnhancements"] = json!({"archimedea": true});
+        darkshot["arcanes"] = json!([{"path": path("DamageOGWhileInvisIncreaseCrit")}]);
+        let visible = update45_response(&darkshot, 200);
+        darkshot["cloaked"] = json!(true);
+        let invisible = update45_response(&darkshot, 200);
+        assert_eq!(invisible["selection"]["arcanes"][0]["durationSeconds"], 4);
+        assert!(damage(&invisible) > damage(&visible));
+
+        let mut chipflip = update45_request(UPDATE45_SHOTGUN);
+        chipflip["headshotChance"] = json!(0.5);
+        let no_chipflip = update45_response(&chipflip, 200);
+        chipflip["arcanes"] = json!([{"path": path("ShotgunCrossBuff")}]);
+        let chipped = update45_response(&chipflip, 200);
+        assert!(damage(&chipped) > damage(&no_chipflip));
+        assert!(procs(&chipped) > procs(&no_chipflip));
+
+        let mut dauntless = update45_request(UPDATE45_SECONDARY);
+        dauntless["arcanes"] = json!([{"path": path("ConsumeOGtoIncreaseDamage")}]);
+        let no_guard = update45_response(&dauntless, 200);
+        dauntless["combatState"] = json!({"selfOverguard": 18});
+        let guarded = update45_response(&dauntless, 200);
+        assert!(damage(&guarded) > damage(&no_guard));
+        assert!(damage(&guarded) < damage(&no_guard) * 1.06);
+
+        let mut scourge = update45_request(UPDATE45_MELEE);
+        let none = update45_response(&scourge, 200);
+        scourge["arcanes"] = json!([{"path": path("RandomProcsOnCombo")}]);
+        let with_procs = update45_response(&scourge, 200);
+        assert!(procs(&with_procs) > procs(&none));
+        assert_eq!(with_procs["selection"]["arcanes"][0]["eventModel"], "scourge");
     }
 
     #[test]

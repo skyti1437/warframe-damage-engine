@@ -275,8 +275,24 @@ def load_warframe_catalog(path: str | Path, *, fallback: Mapping[str, Any] | Non
     if payload.get("schemaVersion") != 1:
         return _empty_catalog("invalid", f"unsupported warframe sidecar schemaVersion: {payload.get('schemaVersion')!r}")
     expected_build = fallback.get("buildLabel") if isinstance(fallback, Mapping) else None
-    if expected_build is not None and payload.get("buildLabel") != expected_build:
-        return _empty_catalog("invalid", f"warframe sidecar buildLabel does not match frozen export: {payload.get('buildLabel')!r} != {expected_build!r}")
+    sidecar_build = payload.get("buildLabel")
+    if expected_build is not None and sidecar_build != expected_build:
+        export_path = fallback.get("path")
+        manifest = {}
+        if export_path:
+            try:
+                manifest = json.loads((Path(export_path) / "manifest.json").read_text(encoding="utf-8-sig"))
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                pass
+        provenance = manifest.get("provenance") if isinstance(manifest, Mapping) else None
+        inherited = (
+            isinstance(sidecar_build, str)
+            and isinstance(provenance, Mapping)
+            and manifest.get("buildLabel") == expected_build
+            and provenance.get("sidecarBuild") == sidecar_build
+        )
+        if not inherited:
+            return _empty_catalog("invalid", f"warframe sidecar buildLabel does not match export lineage: {sidecar_build!r} != {expected_build!r}")
     required = ("warframes", "mods", "arcanes", "helminth", "invigoration", "shards")
     if any(not isinstance(payload.get(key), list) for key in required):
         return _empty_catalog("invalid", "warframe sidecar arrays are incomplete")

@@ -1566,6 +1566,8 @@ pub(super) fn core(fields: &ModdedFields, types: &mut Types, faction: &str, brac
         weakpoint_crit_chance_bonus: fields.weakpoint_crit_chance_bonus.f(),
         base_crit_chance: fields.base_crit_chance.f(), weakpoint_crit_chance_relative: fields.weakpoint_crit_chance_relative.f(),
         headshot_bonus_multiplier: fields.headshot_bonus_multiplier, weakpoint_damage_bonus: fields.weakpoint_damage_bonus,
+        mercy_weakpoint_damage: fields.mercy_weakpoint_damage, weakpoint_void_proc_seconds: fields.weakpoint_void_proc_seconds,
+        bodyshot_status_chance_bonus: 0.0,
         status_chance: fields.status_chance, proc_duration_multiplier: fields.proc_duration_multiplier,
         proc_duration_types, proc_max_stacks, proc_damage_multiplier: fields.proc_damage_multiplier,
         native_forced_procs, independent_proc_chances,

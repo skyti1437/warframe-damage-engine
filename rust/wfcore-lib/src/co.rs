@@ -55,6 +55,8 @@ pub fn combine(base: f64, parts: &[&[(u8, f64)]], base_value: Option<f64>) -> f6
 pub struct Elements {
     pub physical: [D; 3],
     pub base: [D; 4],
+    pub tau: D,
+    pub tau_compounds: [D; 3],
     /// 元组是两个可互换的基础元素和一个复合元素。
     pub combos: Vec<(D, D, D)>,
     pub electricity: D,
@@ -170,6 +172,18 @@ pub fn apply_elements_with_innate(
         }
     }
     coalesce(&added, &mut result, el);
+    let tau = result.get_or(el.tau, 0.0);
+    if tau > 0.0 {
+        let first = pre.iter().filter_map(|&(dtype, _)| dtype).find_map(|dtype| {
+            let index = el.physical.iter().position(|&physical| physical == dtype)?;
+            (result.get_or(dtype, 0.0) > 0.0).then_some((dtype, el.tau_compounds[index]))
+        });
+        if let Some((physical, compound)) = first {
+            let merged = result.pop(physical).unwrap() + tau;
+            result.pop(el.tau);
+            result.set(compound, result.get_or(compound, 0.0) + merged);
+        }
+    }
     for &(dtype, value) in post {
         match dtype {
             None => {

@@ -46,7 +46,7 @@ pub(super) fn query(item: &Value) -> &str {
 pub(super) fn terms(raw: &Value, source: &str, rank: u64, stacks: f64) -> Vec<Effect> {
     rows(raw).iter().map(|row| {
         let mut effect = Effect::export(row, source);
-        effect.value = effect.value * (rank as f64 + 1.0) * stacks;
+        effect.value = (num(&row["rankBase"]) + effect.value * (rank as f64 + 1.0)) * stacks;
         effect
     }).collect()
 }
@@ -242,6 +242,7 @@ impl<'a> Loadout<'a> {
         let mut skipped = Vec::new();
         let mut selection = Vec::new();
         let mut riven_index = None;
+        cards.sort_by_key(|card| card.slot);
         for card in &cards {
             if riven_index.is_none() && riven_slot.is_some_and(|slot| card.slot as i64 >= slot) {
                 riven_index = Some(all_terms.len());

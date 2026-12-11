@@ -116,6 +116,8 @@ fn elements() -> &'static co::Elements {
         co::Elements {
             physical: [id("DT_IMPACT"), id("DT_PUNCTURE"), id("DT_SLASH")],
             base: [fire, cold, electricity, toxin],
+            tau: id("DT_SENTIENT"),
+            tau_compounds: [id("DT_TAU_IMPACT"), id("DT_TAU_PUNCTURE"), id("DT_TAU_SLASH")],
             combos: vec![
                 (fire, cold, id("DT_EXPLOSION")),
                 (fire, electricity, id("DT_RADIATION")),
@@ -149,7 +151,7 @@ const BUCKETS: &[&str] = &[
     "WEAPON_PROJECTILE_SPEED", "WEAPON_RELOAD_SPEED", "WEAPON_RELOAD_TIME", "WEAPON_VICTIM_CRIT_CHANCE",
     "WEAPON_VICTIM_CRIT_DAMAGE", "WEAPON_VICTIM_DAMAGE_AMOUNT", "WEAPON_CRIT_CHANCE_IF_VICTIM_PROC_ACTIVE",
     "RUNTIME_TYPED_PROC_TIME", "RUNTIME_TYPED_PROC_MAX_STACK", "WEAPON_REFLECTION_EXPLOSION_CHANCE",
-    "RUNTIME_THROW_DAMAGE",
+    "RUNTIME_THROW_DAMAGE", "RUNTIME_MERCY_WEAKPOINT_DAMAGE", "RUNTIME_WEAKPOINT_VOID_PROC",
 ];
 const OTHER: usize = BUCKETS.len();
 
@@ -434,6 +436,8 @@ pub struct ModdedFields {
     pub double_crit_chance: f64,
     pub first_shot_damage_bonus: f64,
     pub weakpoint_damage_bonus: f64,
+    pub mercy_weakpoint_damage: f64,
+    pub weakpoint_void_proc_seconds: f64,
     pub weakpoint_crit_chance_bonus: Num,
     pub weakpoint_crit_chance_relative: Num,
     pub bodyshot_crit_multiplier: f64,
@@ -1170,6 +1174,8 @@ fn reduce_mods<'a>(prep: &ModsPrep, entries: impl Iterator<Item = (&'a Classifie
             double_crit_chance,
             first_shot_damage_bonus,
             weakpoint_damage_bonus,
+            mercy_weakpoint_damage: pysum(ap.values(b!("RUNTIME_MERCY_WEAKPOINT_DAMAGE"))).f(),
+            weakpoint_void_proc_seconds: ap.values(b!("RUNTIME_WEAKPOINT_VOID_PROC")).fold(0.0, f64::max),
             weakpoint_crit_chance_bonus,
             weakpoint_crit_chance_relative,
             bodyshot_crit_multiplier,

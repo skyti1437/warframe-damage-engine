@@ -1,4 +1,4 @@
-use super::{array, entries, first_text, fold, positive, text, truth, GUN_METRICS, INNATE_MAX, INNATE_MIN, MELEE_METRICS};
+use super::{array, entries, first_text, fold, number, positive, text, truth, GUN_METRICS, INNATE_MAX, INNATE_MIN, MELEE_METRICS};
 use crate::data::{corrections::{merge, DARK_SPLIT}, invalid, EngineData, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -187,7 +187,12 @@ fn fire_modes(data: &EngineData, weapon: &Value, modes: &[Value], weapon_type: &
         else { json!(format!("fire mode {index} has no direct damage types")) };
         let mut availability = serde_json::Map::new();
         if available {
-            let baselines = array(&data.rules.metrics[path][index]);
+            let derived;
+            let mut baselines = array(&data.rules.metrics[path][index]);
+            if baselines.is_empty() && weapon["fireModeSource"] == "public-export" {
+                derived = public_export_baselines(weapon, mode, weapon_type == "melee");
+                baselines = &derived;
+            }
             if baselines.len() != metrics.len() {
                 return Err(invalid(format!("缺少 {path} 开火模式 {index} 的冻结基线")));
             }
@@ -213,6 +218,30 @@ fn fire_modes(data: &EngineData, weapon: &Value, modes: &[Value], weapon_type: &
             "issue": issue, "metricAvailability": availability,
         }))
     }).collect()
+}
+
+fn public_export_baselines(weapon: &Value, mode: &Value, melee: bool) -> Vec<Value> {
+    let value = |row: &Value, key: &str| number(&row[key]).unwrap_or(0.0);
+    let crit = |damage: &Value| wfcore_lib::tables::effective_crit_multiplier(
+        value(damage, "critChance"), value(damage, "critMultiplier"),
+    );
+    let damage = &mode["damage"];
+    let rate = value(mode, "fireRate");
+    let per_attack = value(damage, "total") * crit(damage);
+    if melee {
+        let heavy = array(&weapon["heavyAttack"]["components"]).iter().map(|component| {
+            let damage = &component["damage"];
+            value(damage, "total") * crit(damage) * value(component, "count")
+        }).sum::<f64>();
+        return vec![json!(per_attack * rate), json!(heavy)];
+    }
+    let shot = per_attack * value(mode, "multishot").max(1.0);
+    let burst = shot * rate;
+    let magazine = value(weapon, "magazineSize");
+    let sustained = if magazine > 0.0 {
+        burst * magazine / (magazine + rate * value(mode, "reloadTime"))
+    } else { burst };
+    vec![json!(sustained), json!(burst), json!(shot)]
 }
 
 fn is_incarnon(weapon: &Value, modes: &[Value], mode: &Value, index: usize) -> bool {

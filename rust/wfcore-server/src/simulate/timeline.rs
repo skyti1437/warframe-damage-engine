@@ -597,7 +597,8 @@ fn damage_type(value: &str) -> &str {
         "heat" => "DT_FIRE", "cold" => "DT_FREEZE", "electric" | "electricity" => "DT_ELECTRICITY",
         "toxin" => "DT_POISON", "blast" => "DT_EXPLOSION", "gas" => "DT_GAS",
         "radiation" => "DT_RADIATION", "viral" => "DT_VIRAL", "magnetic" => "DT_MAGNETIC",
-        "corrosive" => "DT_CORROSIVE", "void" => "DT_VOID", other => other,
+        "corrosive" => "DT_CORROSIVE", "void" => "DT_VOID", "tau" => "DT_SENTIENT",
+        "bind" => "DT_TAU_IMPACT", "marrow" => "DT_TAU_PUNCTURE", "rend" => "DT_TAU_SLASH", other => other,
     }
 }
 
@@ -1033,7 +1034,7 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
             burst_base: base_burst, burst_rate_base: Some(num(&weapon.modes[base_index]["fireRate"])),
             burst_incarnon: selected_burst, burst_rate_incarnon: Some(num(&weapon.modes[req.mode]["fireRate"])),
             target_faction: target.faction.to_owned(), faction_bracket: target.bracket,
-            tables: target.tables(&types, None, Vec::new()),
+            tables: target.tables(&types, None, forced_procs.clone()),
             battery: battery["regenPerSecond"].as_f64().map(|regen| {
                 (num(&battery["delayEmptySeconds"]), num(&battery["delayPartialSeconds"]), regen)
             }),
@@ -1083,6 +1084,10 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
             puncture_armor_strip: evolution.puncture_strip,
             magnetic_proxy, magnetic_weakness, magnetic_electric_immune,
             infinite_ammo: req.scenario.state.and_then(|state| state.get("infiniteAmmo")) == Some(&Value::Bool(true)),
+            vip_status_caps: target.vip_status_caps(),
+            mercy_target: target.mercy_target(level, truth(&defenses.raw["enhancements"]["eximus"])),
+            update45_arcane: arcanes.update45(req),
+            initial_self_overguard: num(state("selfOverguard")),
             puncture_cap: 5.0 + fields.proc_max_stacks.iter().find(|(dtype, _)| dtype == "DT_PUNCTURE").map_or(0.0, |v| v.1),
             blocks_radiation: target.record["path"] == "/Lotus/Types/Enemies/Grineer/Disruption/Avatars/DemoDevourerAvatar",
             encumber, cryogenic: cryogenic.map(|(stacks, uptime, _)| (stacks, uptime)), empowered, fortifier, enervate: enervate.clone(),
@@ -1158,6 +1163,12 @@ pub(super) fn replay_window(weapon: &Weapon<'_>, evolution: &Evolution, fields: 
                 "shots": point.shots, "directDps": point.direct_dps, "dotDps": point.dot_dps, "stepDamage": point.step_damage,
                 "syndicatePoints": point.affinity,
             });
+            if point.tau_stacks.iter().any(|&count| count > 0.0) {
+                wire["tauStacks"] = json!({
+                    "DT_SENTIENT": point.tau_stacks[0], "DT_TAU_IMPACT": point.tau_stacks[1],
+                    "DT_TAU_PUNCTURE": point.tau_stacks[2], "DT_TAU_SLASH": point.tau_stacks[3],
+                });
+            }
             wire["stacks"] = Value::Object(stacks);
             wire["triggerStacks"] = Value::Object(trigger_stacks);
             if let Some(sample) = &point.enervate { wire["enervate"] = enervate_payload(sample); }

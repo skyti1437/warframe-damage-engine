@@ -2288,6 +2288,8 @@
     "/Lotus/Upgrades/Mods/Sentinel/SentinelRepairKitMod": "/Lotus/Upgrades/Mods/Sentinel/SentinelRepairKitMod",
     "/Lotus/Upgrades/Mods/Sentinel/SentinelShieldMaxMod": "/Lotus/Upgrades/Mods/BaseShieldMaxMod",
     "/Lotus/Upgrades/Mods/Sentinel/SentinelShieldRechargeRateMod": "/Lotus/Upgrades/Mods/BaseShieldRechargeRateMod",
+    "/Lotus/Upgrades/Mods/Sets/Alliance/PistolAllianceModA": "/Lotus/Upgrades/Mods/Pistol/WeaponDamageAmountMod",
+    "/Lotus/Upgrades/Mods/Sets/Alliance/PistolAllianceModB": "/Lotus/Upgrades/Mods/Pistol/WeaponFireRateMod",
     "/Lotus/Upgrades/Mods/Sets/Amar/AmarExilusMod": "/Lotus/Upgrades/Mods/Sets/ArchonExilusMod",
     "/Lotus/Upgrades/Mods/Sets/Amar/AmarMeleeMod": "/Lotus/Upgrades/Mods/Sets/ArchonMeleeMod",
     "/Lotus/Upgrades/Mods/Sets/Amar/AmarSetMod": "/Lotus/Upgrades/Mods/Sets/Amar/AmarSetMod",

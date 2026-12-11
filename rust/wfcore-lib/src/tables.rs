@@ -30,6 +30,9 @@ pub struct Core {
     pub weakpoint_crit_chance_relative: f64,
     pub headshot_bonus_multiplier: f64,
     pub weakpoint_damage_bonus: f64,
+    pub mercy_weakpoint_damage: f64,
+    pub weakpoint_void_proc_seconds: f64,
+    pub bodyshot_status_chance_bonus: f64,
     pub status_chance: f64,
     pub proc_duration_multiplier: f64,
     /// `proc_duration_types` 为特定类型异常的额外时长倍率。
@@ -78,6 +81,7 @@ pub const ELECTRICITY: D = 8;
 pub const GAS: D = 2;
 pub const EXPLOSION: D = 3;
 pub const CINEMATIC: D = 10;
+pub const VOID: D = 11;
 
 const DOT_COEFFICIENTS: [(D, f64); 5] = [(SLASH, 0.35), (FIRE, 0.5), (POISON, 0.5), (ELECTRICITY, 0.5), (GAS, 0.5)];
 
@@ -248,12 +252,12 @@ fn status_weights(s: &Core) -> Vector {
 }
 
 pub fn expected_status_procs(s: &Core, forced: &Vector, head: bool) -> Vector {
-    let weights = if s.status_chance > 0.0 { status_weights(s) } else { Vec::new() };
+    let weights = if s.status_chance > 0.0 || s.bodyshot_status_chance_bonus > 0.0 { status_weights(s) } else { Vec::new() };
     expected_procs_with_weights(s, forced, head, &weights, psum(weights.iter().map(|e| e.1).filter(|x| *x > 0.0)))
 }
 
 fn expected_procs_with_weights(s: &Core, forced: &Vector, head: bool, weights: &Vector, total_weight: f64) -> Vector {
-    let chance = pmax(s.status_chance, 0.0);
+    let chance = pmax(s.status_chance + if head { 0.0 } else { s.bodyshot_status_chance_bonus }, 0.0);
     let mut shots = pmax(s.multishot, 0.0);
     let random_total = chance * shots;
     if s.continuous {
@@ -290,6 +294,10 @@ fn expected_procs_with_weights(s: &Core, forced: &Vector, head: bool, weights: &
     for (d, p) in &crit_procs {
         add(&mut result, *d, shots * p);
     }
+    if head && !s.radial_only && !s.ignore_headshot_bonus && !s.area_direct
+        && s.weakpoint_void_proc_seconds > 0.0 && shots > 0.0 {
+        add(&mut result, VOID, shots);
+    }
     for (d, count) in forced {
         add(&mut result, *d, *count);
     }
@@ -315,6 +323,8 @@ fn no_status_with_share(s: &Core, d: D, aim: f64, multishot: f64, extra: f64, sh
     let independent = pmax(s.independent_proc_chances.iter().find(|x| x.0 == d).map(|x| x.1).unwrap_or(0.0), 0.0);
     let independent = 1.0 - (1.0 - pmin(1.0, independent)) * (1.0 - crit);
     let continuous = s.continuous;
+    let void_proc = if d == VOID && !s.radial_only && !s.ignore_headshot_bonus && !s.area_direct
+        && s.weakpoint_void_proc_seconds > 0.0 { aim } else { 0.0 };
     let zero_rolls = |chance: f64| -> f64 {
         let whole = chance.floor();
         pow(1.0 - share, whole) * (1.0 - (chance - whole) * share)
@@ -322,10 +332,18 @@ fn no_status_with_share(s: &Core, d: D, aim: f64, multishot: f64, extra: f64, sh
     let zero_for_pellets = |pellets: i64| -> f64 {
         if pellets <= 0 { return 1.0; }
         let instances = if continuous { 1.0 } else { pellets as f64 };
-        let natural = if continuous {
-            zero_rolls(chance * pellets as f64)
-        } else { pow(zero_rolls(chance), pellets as f64) };
-        natural * pow(1.0 - pmin(1.0, forced_per), instances) * pow(1.0 - pmin(1.0, independent), instances)
+        let natural = if s.bodyshot_status_chance_bonus == 0.0 || aim == 1.0 {
+            if continuous { zero_rolls(chance * pellets as f64) } else { pow(zero_rolls(chance), pellets as f64) }
+        } else {
+            let body = chance + s.bodyshot_status_chance_bonus;
+            if continuous {
+                (1.0 - aim) * zero_rolls(body * pellets as f64) + aim * zero_rolls(chance * pellets as f64)
+            } else {
+                pow((1.0 - aim) * zero_rolls(body) + aim * zero_rolls(chance), pellets as f64)
+            }
+        };
+        natural * pow(1.0 - pmin(1.0, forced_per), instances)
+            * pow(1.0 - pmin(1.0, independent), instances) * pow(1.0 - void_proc, instances)
     };
     let whole = floor_i(multishot);
     let fraction = multishot - whole as f64;
@@ -422,9 +440,14 @@ fn status_impl(s: &Core, loc_index: usize, tables: &TargetTables, detailed: bool
     let (hm, hcm) = (loc.hit_multiplier, if s.ignore_headshot_bonus { 1.0 } else { loc.hit_critical_multiplier });
     let applied_hm = if s.ignore_headshot_bonus || s.area_direct { 1.0 } else { hm };
     let forced = &tables.forced_procs;
-    let weights = if s.status_chance > 0.0 { status_weights(s) } else { Vec::new() };
+    let weights = if s.status_chance > 0.0 || s.bodyshot_status_chance_bonus > 0.0 { status_weights(s) } else { Vec::new() };
     let weight_sum = psum(weights.iter().map(|e| e.1).filter(|x| *x > 0.0));
-    let procs = expected_procs_with_weights(s, forced, loc.head, &weights, weight_sum);
+    let mut procs = expected_procs_with_weights(s, forced, loc.head, &weights, weight_sum);
+    if loc.head && hm < 1.5 && !s.radial_only && !s.ignore_headshot_bonus && !s.area_direct
+        && s.weakpoint_void_proc_seconds > 0.0 && s.multishot > 0.0 {
+        add(&mut procs, VOID, -if s.continuous { 1.0 } else { s.multishot });
+        procs.retain(|&(_, count)| count > 0.0);
+    }
     let dot_base = pmax(match s.dot_base_damage {
         Some(v) => v,
         None => s.total_damage(),

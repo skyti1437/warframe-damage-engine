@@ -1,0 +1,33 @@
+{
+  "files": {
+    "data/ability_runtime_diff.json": "4093ec631c5dcaeafa0d828ffddaf77c330ade016c384ad9d65bfed117d7d0eb",
+    "data/ability_runtime_fields.json": "a4195168040c48d9856a322681393da33529f1607a5fb46799d77edc98f13d97",
+    "data/exalted_weapons.json": "ed2f54cb8f8082afe768a415aa57b94673c42bd3a27147714a873b244994e1dd",
+    "data/mechanics/battery-profiles.json": "e490aca25bf5cbb2c0ea44ba7e7d146ead35ac5cebe22aadacedf81082eb9c07",
+    "data/mechanics/burst-profiles.json": "f4ff3c1c7f54a136fd9462939da848b1955f962296becbd47d77bc221bedddbf",
+    "data/mechanics/charge-profiles.json": "df53a8ce85a585c952378ac15b5510090ef24b866eccec85147a271d910d13a6",
+    "data/mechanics/client-updates.json": "8f36274fcc8fc4c3bbcc853a75c5944033ee7f4f71fa07ff1758680efc01013e",
+    "data/mechanics/combat-reference.json": "0352f5b017efa48fec0234e7feb70a025de9223b1205abadf059c7772425714d",
+    "data/mechanics/companion-projectile-sequences.json": "2dc532a5eb111a8a3091f74694823a8130476d13ef65e3c8f77122d6cf66033d",
+    "data/mechanics/damage-event-producers.json": "103098e6585facaf078ea9f3a94114b7b52a72bec244a4628b8eefeebd1cc7b6",
+    "data/mechanics/deferred-spread-profiles.json": "03bbedb6f8cb7c94fabfde3990de3d1cac429f40aac6bd55689ba6ec146df8ec",
+    "data/mechanics/helminth-altered.json": "0f2902db562f5b9d94b849115a84496789b4781ef742788340bc42682805da46",
+    "data/mechanics/infinite-conditions.json": "e84fe741c9a39613d19204197ee41197e0442f61f73fb32bb29dc67f4ee1d675",
+    "data/mechanics/kill-charge-profiles.json": "6e10a8f3b688b176805a73a46514e49a3f8e5dae4928bd4b34292ee6bfa7e8d7",
+    "data/mechanics/melee-mechanics.json": "726295ee59414fb0c8d3ca66e319b536f3916130e1b03712fb51ff53868d5b0e",
+    "data/mechanics/player-only-conditions.json": "c9a4312e7be20e7bd8cd1ebc7c3d8f9ccbb3bcf02924bdeb4c21e6a62fd7e93a",
+    "data/mechanics/reload-after-shot.json": "b6c33407bc0d109a2821762ca1196c730a2973e1e4bd08c200704297dcd136d1",
+    "data/mechanics/riven-disposition.json": "9d7f4f86c017a11219c7cc5884b19d5cefa5c12dd0981d9dfec8f605be2be0f3",
+    "data/mechanics/sentinels.json": "a2ab139d3e3b81ec26d6cff341101bdc710b32f0f0949492e6932994889fb3b0",
+    "data/mechanics/shell-reload-profiles.json": "dcdc61bcc232082b7f8ec71b8db82b01d6200f3a727dd443da42f5cf2340acc9",
+    "data/mechanics/sniper-mechanics.json": "e937e5b2a5200be8b0fec36801804b839e0d3f81855aa17999103b05dd6ba1cb",
+    "data/mechanics/warframe-forms.json": "bd3d4bd9df6777c1777f36e6db3118fbcf6a2597586259e0df43ecbd87b56b9c",
+    "data/mechanics/weapon-passives.json": "b16905e97d97436e3a1874cc7cc824db12e13d7ae9e32c72c7bf55e93285417d",
+    "data/overframe_abilitystats.json": "9f21b3088ed833ba9d395c7d8eb22ffd492170c806ab781ad45249f62d93ebe5",
+    "data/stances.json": "56adef4ea6015722837c05bdfaa762b0e5856e43e6a28ae9cbacb4230729d36c",
+    "data/utility_mods.json": "25739655c499a9f1be37a17ff664cfcd08958a93aca724a99fbac35e6b7432c8",
+    "data/weapon_mechanics_overrides.json": "bdb59ca0c31b61504defab1e1ebcf5210c97632b20ebf4eabbf4addedb426bcd",
+    "data/wiki_weapon_overrides.json": "f4a48e112204b2637a1011b1d4d09c776bb7c4bddd394f0c6d3861a98d2c345e"
+  },
+  "upstream": "d62e4ae56387e241d512dcf9176f3bfd3d426de7"
+}

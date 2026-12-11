@@ -1,0 +1,42 @@
+{
+ "buildLabel": "45.0.2",
+ "counts": {
+  "arcanes": 186,
+  "enemies": 1861,
+  "mods": 1465,
+  "warframes": 129,
+  "weapons": 657
+ },
+ "provenance": {
+  "baseBuild": "2026.08.13.13.24",
+  "inheritedFiles": [
+   "enemies.json",
+   "enemy_overrides.json",
+   "exalted_weapons.json",
+   "incarnon_defaults.json",
+   "incarnon_strings.json",
+   "kitguns.json",
+   "modular_winners.json",
+   "riven_templates.json",
+   "warframes.json",
+   "zaws.json"
+  ],
+  "publicExport": {
+   "ExportRelicArcane_en.json": "52352b9db3e02a99210ad1b14ce012d4d2abe926a78d56b65795929aaabf80ad",
+   "ExportRelicArcane_zh.json": "5833f041f369f613a746b55ada2dd2cdba4eb39ef2caefd8e8820ff66c7a17ac",
+   "ExportUpgrades_en.json": "0d3a0150c303ddf4ebb71fc989574fc3462c5248ff10293fefb2c93d43f94fe8",
+   "ExportUpgrades_zh.json": "4527d53fd4dd3f63f6b95c672d2f5c1accee34a6ef3a68ea558f54b7b91a6a14",
+   "ExportWeapons_en.json": "d7e2e60a6b48590aded497e363e1593ab47e070ad33f503ea8a09e478448b60b",
+   "ExportWeapons_zh.json": "cc7246c321c1f16ab93121c85578d640aa282af03c53e28e6ee510876e5a8a24"
+  },
+  "publicExportPlus": {
+   "ExportArcanes.json": "3e445c235ccb7ee5245896b495e82cc5bbe92c4ab49457f73e33b1d360a47b74",
+   "ExportUpgrades.json": "315c2b894e81c774057f28f869606a9eeba23717a65d02d087a037bd3860ee07",
+   "ExportWeapons.json": "70843891ca02fdcf1c245895613d48bfa86a0f96e9cb11434028864f1e4a83fe",
+   "dict.en.json": "c6993d01283d1f63d6e6534c73c4ed065c83b791eb8efd59bd35460fd8446ebe",
+   "dict.zh.json": "61dde71729b5467a275f4410ed8e380fdf6e605c81f2b17a8ecd836361f505c5"
+  },
+  "sidecarBuild": "2026.08.13.13.24"
+ },
+ "schemaVersion": 3
+}

@@ -8,12 +8,14 @@ name: Build Rust standalone bundles
   pull_request:
     paths:
       - 'rust/**'
+      - 'data/source-lock.json'
+      - 'data/export/**'
       - '.gitattributes'
       - 'THIRD_PARTY_NOTICES.md'
       - 'LICENSE'
       - 'tools/build_rust_workspace.py'
       - 'tools/package_rust_bundle.py'
-      - 'downloads/portable-rust-darwin-arm64.zip'
+      - 'tools/upstream-data-hashes.json'
       - 'tools/summarize_rust_release.py'
       - 'tests/test_phase4a_packaging.py'
       - 'tests/test_phase2a_server.py'
@@ -86,27 +88,22 @@ jobs:
         run: |
           python - <<'PY'
           import subprocess
-          import zipfile
           from urllib.parse import quote
           from tools.package_rust_bundle import (
-              FROZEN_DATA_BUNDLE, INCARNON_DEFAULTS, ROOT, UPSTREAM,
+              ROOT, UPSTREAM,
               file_sha256, frozen_data_hashes, require_sha256,
           )
 
           base = f"https://raw.githubusercontent.com/superexboom/warframe-weapon-loadout-build/{UPSTREAM}"
-          with zipfile.ZipFile(FROZEN_DATA_BUNDLE) as reference:
-              for name, expected in frozen_data_hashes().items():
-                  destination = ROOT / name
-                  destination.parent.mkdir(parents=True, exist_ok=True)
-                  if name == INCARNON_DEFAULTS:
-                      destination.write_bytes(reference.read(name))
-                  else:
-                      subprocess.run([
-                          "curl", "--fail", "--location", "--silent", "--show-error", "--retry", "3",
-                          "--connect-timeout", "15", "--max-time", "120", "--output", str(destination),
-                          f"{base}/{quote(name)}",
-                      ], check=True)
-                  require_sha256(name, file_sha256(destination), expected)
+          for name, expected in frozen_data_hashes().items():
+              destination = ROOT / name
+              destination.parent.mkdir(parents=True, exist_ok=True)
+              subprocess.run([
+                  "curl", "--fail", "--location", "--silent", "--show-error", "--retry", "3",
+                  "--connect-timeout", "15", "--max-time", "120", "--output", str(destination),
+                  f"{base}/{quote(name)}",
+              ], check=True)
+              require_sha256(name, file_sha256(destination), expected)
           PY
 
       - name: Test Rust workspace
