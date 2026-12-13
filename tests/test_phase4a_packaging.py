@@ -4,7 +4,7 @@ import errno
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import shutil
 import stat
 import subprocess
@@ -114,7 +114,14 @@ class PlatformContractTests(unittest.TestCase):
     def test_rejects_embedded_build_machine_paths(self):
         binary = self.work / "fixture"
         output = self.work / "invalid.zip"
-        for fixture in (rb"C:\Users\alice\src\lib.rs", b"/home/alice/src/lib.rs", b"/Users/alice/src/lib.rs"):
+        source = ("alice", "src", "lib.rs")
+        fixtures = (
+            PureWindowsPath("C:/", "Users", *source),
+            PurePosixPath("/", "home", *source),
+            PurePosixPath("/", "Users", *source),
+        )
+        for path in fixtures:
+            fixture = str(path).encode()
             with self.subTest(fixture=fixture):
                 binary.write_bytes(b"MZ\0" + fixture)
                 result = package(binary, output, "--platform", "windows-x86_64", check=False)

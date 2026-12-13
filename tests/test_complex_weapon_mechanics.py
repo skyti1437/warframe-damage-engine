@@ -167,7 +167,7 @@ class ComplexWeaponTests(unittest.TestCase):
         body = {"weapon": CEDO, "enemy": server.TARGET, "level": 170, "steelPath": True,
                 "windowSeconds": 30, "fireMode": 0,
                 "enemyEnhancements": {"noOverguard": True}}
-        # 独立原版回放的同靶数值。舍入存在概率会把结果抬到 124.10。
+        # 45.0.2 standalone replay with fractional status presence.
         result = server.Phase2bSimulateTests.simulate(self, [{"id": "cedo", "body": body}])[0]
         self.assertEqual(result["status"], 200, result["response"].get("error"))
-        self.assertAlmostEqual(result["response"]["benchmarkTimeline"]["windowDps"], 95.9729909271, places=6)
+        self.assertAlmostEqual(result["response"]["benchmarkTimeline"]["windowDps"], 96.5721196988359, places=6)

@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tests.test_phase2b_simulate import glaive_component_response, standalone_slam_response
+from tests.release_baseline import standalone_response
 from tests.test_phase2a_server import (
     CONTENT_TYPE, GOLDEN, HOST, ROOT, SERVER, free_port, ready_server,
 )
@@ -141,7 +141,7 @@ class Phase3aBuildTests(unittest.TestCase):
             with self.subTest(case=row["id"]):
                 reference = expected[row["id"]]["expected"]
                 self.assertEqual(row["status"], reference["status"], row["response"])
-                self.assert_same(standalone_slam_response(expected[row["id"]], reference["response"]), row["response"])
+                self.assert_same(reference["response"], row["response"])
 
     def test_live_build_parity(self):
         import app
@@ -153,7 +153,7 @@ class Phase3aBuildTests(unittest.TestCase):
             with self.subTest(case=case["id"]):
                 self.assertEqual(result["status"], 200, result["response"])
                 expected = json.loads(json.dumps(app.build_weapon_route(case["body"]), allow_nan=False))
-                self.assert_same(glaive_component_response(case["id"], expected), result["response"])
+                self.assert_same(standalone_response("build-" + case["id"], stable_response(BUILD, expected)), result["response"])
                 if case["id"].endswith("all-slots"):
                     self.assertEqual(len(result["response"]["build"]["mods"]), 8)
                 if case["id"] == "incarnon-tie-prefers-current":
@@ -187,7 +187,7 @@ class Phase3aBuildTests(unittest.TestCase):
         reference = {key: value for key, value in body.items() if key not in ("pinnedMods", "excludedMods")}
         reference.update(profile="deep", requiredMods=body["pinnedMods"], forbiddenMods=body["excludedMods"])
         expected = json.loads(json.dumps(app.build_weapon_route(reference), allow_nan=False))
-        self.assert_same(expected, result["response"])
+        self.assert_same(standalone_response("build-aliases", expected), result["response"])
 
     def test_invalid_requests(self):
         valid = {"weapon": BRATON, "enemy": TARGET}

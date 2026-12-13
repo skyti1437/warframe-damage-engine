@@ -2,9 +2,11 @@
 
 import argparse
 import cProfile
+import errno
 import http.client
 import json
 import math
+import os
 import platform
 import re
 import socket
@@ -20,6 +22,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = ROOT / "tests" / "golden" / "phase0_golden.json"
+SERVER = ROOT / "rust" / "target" / "release" / ("wfcore-server.exe" if os.name == "nt" else "wfcore-server")
 FIXTURE_VERSION = 1
 HTTP_TIMEOUT = 55
 STARTUP_TIMEOUT = 20
@@ -275,12 +278,12 @@ def launch_server():
             port_socket.bind(("127.0.0.1", 0))
             port = port_socket.getsockname()[1]
     except OSError as exc:
-        raise RuntimeError(f"无法为 launch.py 分配 127.0.0.1 监听端口，{exc}") from exc
+        raise RuntimeError(f"Cannot bind loopback for wfcore-server: {exc}") from exc
     url = f"http://127.0.0.1:{port}"
     with tempfile.TemporaryFile() as log:
         started = time.perf_counter()
         process = subprocess.Popen(
-            [sys.executable, str(ROOT / "launch.py"), "--port", str(port)],
+            [str(SERVER), "--port", str(port)],
             cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
         )
         try:
@@ -298,7 +301,7 @@ def launch_server():
                 time.sleep(0.02)
             log.seek(0)
             tail = log.read().decode("utf-8", errors="replace")[-3000:]
-            raise RuntimeError(f"launch.py 未通过健康检查（退出码 {process.poll()}）{last_error}\n{tail}")
+            raise RuntimeError(f"wfcore-server health check failed (exit {process.poll()}) {last_error}\n{tail}")
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -322,11 +325,38 @@ def write_json(path, value):
         temp.unlink(missing_ok=True)
 
 
+@contextmanager
+def golden_transport(cases, url=None):
+    """Use the release server's batch router only when loopback binding is unavailable."""
+    if url is not None:
+        yield lambda case: request_json(url, case)
+        return
+    try:
+        with launch_server() as (local_url, _, _, _):
+            yield lambda case: request_json(local_url, case)
+            return
+    except RuntimeError as error:
+        cause = error.__cause__
+        if not isinstance(cause, OSError) or cause.errno not in (errno.EACCES, errno.EPERM, errno.EAFNOSUPPORT):
+            raise
+
+    requests = [{k: v for k, v in case.items() if k != "expected"} for case in cases]
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "requests.json"
+        write_json(path, requests)
+        raw = subprocess.check_output([str(SERVER), "--request-batch", str(path)], cwd=ROOT, timeout=300)
+    rows = json.loads(raw, parse_constant=reject_constant)
+    if [row["id"] for row in rows] != [case["id"] for case in cases]:
+        raise ValueError("Unexpected batch response order")
+    replies = {row["id"]: (row["status"], row["response"]) for row in rows}
+    yield lambda case: replies[case["id"]]
+
+
 def record_golden():
     cases = golden_cases()
-    with launch_server() as (url, _, _, _):
+    with golden_transport(cases) as fetch:
         for case in cases:
-            status, body = request_json(url, case)
+            status, body = fetch(case)
             if status != 200:
                 raise ValueError(f"{case['id']} 返回 HTTP {status} {describe(body)}")
             case["expected"] = {"status": status, "response": stable_response(case["path"], body)}
@@ -354,19 +384,17 @@ def verify_golden(url=None):
         raise RuntimeError(f"缺少 {GOLDEN.relative_to(ROOT)}，请先执行 --record") from exc
     if fixture["fixtureVersion"] != FIXTURE_VERSION or not fixture["cases"]:
         raise ValueError("黄金夹具版本不受支持或用例为空")
-    if url is None:
-        with launch_server() as (local_url, _, _, _):
-            return verify_cases(local_url, fixture["cases"])
-    return verify_cases(url, fixture["cases"])
+    with golden_transport(fixture["cases"], url) as fetch:
+        return verify_cases(fetch, fixture["cases"])
 
 
-def verify_cases(url, cases):
+def verify_cases(fetch, cases):
     failures = []
     for case in cases:
         label = f"{case['id']}（{case['method']} {case['path']}）"
         expected = case["expected"]
         try:
-            status, body = request_json(url, case)
+            status, body = fetch(case)
             if status != expected["status"]:
                 failures.append(f"{label} 期望 HTTP {expected['status']}，实际 {status} {describe(body)}")
                 continue

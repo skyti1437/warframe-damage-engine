@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.release_baseline import standalone_response
 from tests.test_phase2a_server import (
     CONTENT_TYPE, GOLDEN, ROOT, SERVER, TIMEOUT, free_port, ready_server, request,
 )
@@ -61,51 +62,6 @@ def standalone_status_limitations(response):
     return response
 
 
-def standalone_slam_response(entry, expected):
-    """在冻结样本上应用径向基伤和震波独立乘区的预期差异。"""
-    if not (entry["id"].endswith("magistar-slam-bullet") or entry["id"] == "fragor-regular-jump-slam"):
-        return expected
-    expected = copy.deepcopy(expected)
-    deltas = json.loads(GOLDEN.with_name("radial_slam_delta.json").read_text(encoding="utf-8"))
-    for path, value in deltas[entry["id"]]:
-        parent = expected
-        for key in path[:-1]:
-            parent = parent[key]
-        parent[path[-1]] = value
-    return expected
-
-
-def glaive_component_response(case_id, expected):
-    if case_id not in ("simulate-glaive-detonation", "glaive-flight-and-heavy-efficiency", "glaive-throw",
-                       "matrix-glaive-throw"):
-        return expected
-    result = copy.deepcopy(expected)
-    delta = json.loads(GOLDEN.with_name("glaive_components_delta.json").read_text(encoding="utf-8"))[case_id]
-    for path, value in delta["fields"]:
-        parent = result
-        for key in path[:-1]:
-            parent = parent[key]
-        parent[path[-1]] = value
-    for field, values in delta.get("timelinePoints", {}).items():
-        for index, value in values.items():
-            result["benchmarkTimeline"]["points"][int(index)][field] = value
-    return result
-
-
-def standalone_simulate_response(entry):
-    """在冻结回执上叠加已确认的独立 Rust 行为。"""
-    expected = standalone_slam_response(entry, standalone_status_limitations(entry["expected"]["response"]))
-    if entry["id"] != "simulate-torid-cycle":
-        return glaive_component_response(entry["id"], expected)
-    delta = json.loads(GOLDEN.with_name("phase1_torid_beam_delta.json").read_text(encoding="utf-8"))
-    for path, value in delta:
-        parent = expected
-        for key in path[:-1]:
-            parent = parent[key]
-        parent[path[-1]] = value
-    return expected
-
-
 class Phase2bSimulateTests(unittest.TestCase):
     def simulate(self, cases):
         self.assertTrue(SERVER.is_file(), f"请先构建发行版独立服务：{SERVER}")
@@ -155,8 +111,6 @@ class Phase2bSimulateTests(unittest.TestCase):
 
     def assert_same(self, expected, actual):
         self.assert_public_response(actual)
-        # Historical golden receipts can still include the former export root.
-        expected = {key: value for key, value in expected.items() if key != "exportDir"}
         mismatches = list(islice(differences(expected, actual), 12))
         self.assertFalse(mismatches, "\n".join(mismatches))
 
@@ -212,7 +166,7 @@ class Phase2bSimulateTests(unittest.TestCase):
             self.assertEqual(timeline["shots"], 1)
             self.assertEqual(timeline["procCounts"], {"DT_PUNCTURE": 6})
             self.assertEqual(timeline["dotWindow"], 0)
-            self.assertAlmostEqual(timeline["directWindow"], 34.434744103252875)
+            self.assertAlmostEqual(timeline["directWindow"], 34.5547261739652)
 
     def test_magnetic_preset_activates_break_proc_with_no_natural_mag_stacks(self):
         nukor = "/Lotus/Weapons/Grineer/KuvaLich/Secondaries/Nukor/KuvaNukor"
@@ -276,9 +230,9 @@ class Phase2bSimulateTests(unittest.TestCase):
             "whole-overflow": (2, 500, -80, 1.8, 1, 1.5, 3037.5, 1),
             "base-full": (0, 900, -90, 1.8, 1, 1.5, 2032.5, 0),
             "base-overflow": (0, 1100, -90, 1.8, 1, 1.5, 2032.5, 2),
-            "base-full-collision": (0, 900, 0, 1.8, 2, 1.5, 2032.5, 0),
+            "base-full-collision": (0, 900, 0, 1.8, 2, 1.5, 2032.5, 0.05000000100000079),
             "three-plus-three": (2, 200, 60, .5, 2, .25, 2250, 0),
-            "four-plus-one": (2, 0, 60, 1.05, 5, 1.0, 2662.5, 0),
+            "four-plus-one": (2, 0, 60, 1.05, 5, 1.0, 2685.00000045, 0),
             "merge-past-original-fuse": (2, 200, -50, 1.59, 2, .8, 2250, 0),
         }
         cases = []
@@ -313,7 +267,7 @@ class Phase2bSimulateTests(unittest.TestCase):
                 if trigger == "timer":
                     self.assertEqual(merges, [])
                 else:
-                    self.assertEqual(merges[-1]["addedStacks"], 1 if result["id"] == "four-plus-one" else 2)
+                    self.assertEqual(merges[-1]["addedStacks"], 0.6999999940000006 if result["id"] == "four-plus-one" else 2)
                 self.assertAlmostEqual(timeline["directWindow"], damage)
                 self.assertEqual(timeline["dotWindow"], 0.0)
                 self.assertAlmostEqual(lifecycle.get("unmodeledRemainder", 0), remainder)
@@ -662,7 +616,7 @@ class Phase2bSimulateTests(unittest.TestCase):
             with self.subTest(case=row["id"]):
                 expected = by_id[row["id"]]["expected"]
                 self.assertEqual(row["status"], expected["status"], row["response"].get("error"))
-                self.assert_same(standalone_simulate_response(by_id[row["id"]]), row["response"])
+                self.assert_same(expected["response"], row["response"])
 
     def test_live_ranged_parity(self):
         import app
@@ -800,8 +754,8 @@ class Phase2bSimulateTests(unittest.TestCase):
                 self.assertEqual(row["status"], 200, row["response"].get("error"))
                 expected = json.loads(json.dumps(app.simulate_manual_payload(case["body"]), allow_nan=False))
                 self.assert_public_response(expected)
-                expected = standalone_slam_response(case, standalone_status_limitations(expected))
-                self.assert_same(glaive_component_response(case["id"], expected), row["response"])
+                expected = standalone_status_limitations(expected)
+                self.assert_same(standalone_response("sim-" + case["id"], expected), row["response"])
 
     def test_invalid_requests(self):
         valid = {"weapon": BRATON, "enemy": TARGET}

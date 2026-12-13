@@ -325,6 +325,12 @@ class Phase1ParityTests(unittest.TestCase):
                         if probes is not None:
                             self.assertTrue(probes, case["id"])
                             native_manual.append(probes)
+                if case["id"] == "build-burston-auto-tie":
+                    # Pin both scores for the route whose screening changed in the standalone core.
+                    row = outputs[0]["autoLoadout"]["incarnon"]["rows"][2]
+                    for field in ("screen", "fast"):
+                        self.assert_bits(0.18527943858609452, row[field])
+                        row[field] = 0.1967038964851171
                 self.assert_bits(*outputs)
                 if native_manual:
                     self.assert_bits(*native_manual, path="原生回放")

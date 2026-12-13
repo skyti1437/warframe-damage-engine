@@ -6,6 +6,7 @@ from unittest.mock import patch
 os.environ.setdefault("WF_ENGINE_WORKERS", "1")
 
 import app
+from tests.release_baseline import PYTHON_FINGERPRINT
 from wfarsenal import native_replay, search_combat
 from wfarsenal.damage import Scenario
 
@@ -65,7 +66,7 @@ class GaugeChargingHeadshotsTests(unittest.TestCase):
 
     @unittest.skipUnless(native_replay.ENABLED, "the published identity requires the native extension")
     def test_engine_fingerprint_keeps_published_identity(self):
-        self.assertEqual(app.ENGINE_FINGERPRINT, "535ed49f5a51149d")
+        self.assertEqual(app.ENGINE_FINGERPRINT, PYTHON_FINGERPRINT)
 
     def test_headshot_trigger_still_uses_actual_hit_chance(self):
         body = request(True, aiming=True)

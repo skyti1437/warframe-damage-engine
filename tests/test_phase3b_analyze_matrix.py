@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from tests.test_phase2a_server import CONTENT_TYPE, FINGERPRINT, GOLDEN, HOST, ROOT, SERVER, free_port, ready_server
 from tests.test_phase2b_simulate import ARCANES, BRATON, GLAIVE, ORTHOS, STANCES, TARGET
-from tests.test_phase2b_simulate import glaive_component_response, standalone_simulate_response, standalone_slam_response
+from tests.release_baseline import PYTHON_FINGERPRINT, standalone_response
 from tools.phase0_benchmark_and_record import differences, stable_response
 
 
@@ -165,7 +165,7 @@ class Phase3bAnalyzeMatrixTests(unittest.TestCase):
                 if entry["path"] == "/api/health":
                     probe = json.loads(subprocess.check_output([str(SERVER), "--probe"], cwd=ROOT, timeout=TIMEOUT))
                     self.assertEqual(result["response"], probe)
-                self.assert_same(entry["path"], standalone_golden_response(entry), result["response"], recorded=True)
+                self.assert_same(entry["path"], expected["response"], result["response"], recorded=True)
 
     def test_phase0_golden_analyze(self):
         cases = [entry for entry in golden() if entry["path"] == ANALYZE]
@@ -186,45 +186,53 @@ class Phase3bAnalyzeMatrixTests(unittest.TestCase):
 
     def test_live_analyze_parity(self):
         import app
+        from wfarsenal import search_session
 
         cases = live_analyze_cases()
+        # Keep the original critical chance request and exercise the fatal
+        # critical damage penalty against the same cached recommendation.
+        critical_damage = copy.deepcopy(cases[0]["body"])
+        critical_damage["stats"][1] = stat("0", 267.3)
+        critical_damage["stats"][-1] = stat("1", 188.1, True)
+        cases.insert(2, case("rifle-fatal-damage", ANALYZE, critical_damage))
         results = self.requests(cases)
-        # Python 的工作计数按串行路径定义。进程池会改变账面计数与 memo 命中数。
-        with patch.dict(os.environ, {"WF_ANALYZER_SERIAL": "1"}), app._disable_analysis_statics_persistence():
+        # Complete the serial reference search even on slow runners. The release
+        # requests above retain their real deadlines and evaluation quotas.
+        settings = {"WF_ANALYZER_SERIAL": "1", "WF_SEARCH_NO_DEADLINE": "1"}
+        with patch.dict(os.environ, settings), app._disable_analysis_statics_persistence():
             for entry, result in zip(cases, results, strict=True):
                 with self.subTest(case=entry["id"]):
                     self.assertEqual(result["status"], 200, result["response"])
-                    expected = json.loads(json.dumps(app.analyze_payload(entry["body"]), allow_nan=False))
+                    body = entry["body"]
+                    with search_session.compute_scope(body, offline_benchmark=True):
+                        expected = json.loads(json.dumps(app.analyze_payload(body), allow_nan=False))
+                    budget = search_session.ComputeBudget(body)
+                    self.assertEqual(expected["searchWork"]["limited"], 0)
+                    self.assertLessEqual(expected["searchWork"]["evaluations"], budget.quota)
+                    for work in (expected["searchWork"], expected["searchStatus"]["work"]):
+                        self.assertIsNone(work["budgetSeconds"])
+                        work["budgetSeconds"] = budget.seconds
+                    self.assertEqual(expected["engineFingerprint"], PYTHON_FINGERPRINT)
                     expected["engineFingerprint"] = FINGERPRINT
                     if entry["id"] == "rifle-fatal-curse":
-                        # 发行 Python 参考仍以整枪结算。Rust 同枪短暂异常只改变触发时间负词条的重搜。
                         duration_curse = next(row for row in expected["negativeAssessment"] if row["code"] == "3")
-                        self.assertAlmostEqual(duration_curse["reoptimizedDelta"], -0.32573639205196114)
-                        duration_curse["reoptimizedDelta"] = -0.28374771890129413
-                        # 原位重生后的毒气余跳使此次搜索额外通过两个剪枝候选。
-                        expected["searchStatus"]["work"]["evaluations"] += 67
-                        expected["searchWork"]["evaluations"] += 67
-                    if entry["id"] == "melee-combo":
-                        # 普攻搜索同时返回重击面板，近战紫卡暴率在该面板翻倍。
-                        actual = expected["actual"]
-                        component = actual["heavyComponents"][0]
-                        component["damage"]["critChance"] = 1.2664319472319998
-                        heavy_damage = 425166.91028331936
-                        component["expectedDamage"] = heavy_damage
-                        actual.update(heavyDamage=heavy_damage, heavyAttackDps=heavy_damage)
+                        self.assertAlmostEqual(duration_curse["reoptimizedDelta"], -0.1625524985479302)
                     if entry["id"] == "incarnon-route-screen":
-                        # 毒气余跳影响这条词条搜索的得分与剪枝。
-                        stat = next(row for row in expected["recommendedPositiveTiers"][3]["stats"]
-                                    if row["code"] == "GA")
-                        self.assertAlmostEqual(stat["score"], 26.073695210352728)
-                        stat.update(gain=28.929348406298615, score=30.83169200826808)
-                        expected["searchStatus"]["work"]["evaluations"] -= 5
-                        expected["searchWork"]["evaluations"] -= 5
+                        gas = next(row for row in expected["recommendedPositiveTiers"][2]["stats"]
+                                   if row["code"] == "GA")
+                        self.assertAlmostEqual(gas["score"], 30.67391510856669)
+                    expected = standalone_response("analyze-" + entry["id"], stable_response(ANALYZE, expected))
                     self.assert_same(ANALYZE, expected, result["response"])
                     if entry["id"] == "rifle-fatal-curse":
                         assessment = result["response"]["negativeAssessment"]
                         self.assertTrue(any(row["neutral"] for row in assessment))
+                        self.assertEqual(result["response"]["submittedFatalNegative"], [])
+                        fatal = next(row for row in assessment if row["code"] == "1")
+                        self.assertTrue(fatal["fatal"])
+                    if entry["id"] == "rifle-fatal-damage":
                         self.assertTrue(result["response"]["submittedFatalNegative"])
+                        penalty = next(row for row in result["response"]["details"] if row["code"] == "1")
+                        self.assertEqual(result["response"]["submittedFatalNegative"], [penalty["label"]])
                     if entry["id"] == "rifle-neutral-curse":
                         self.assertFalse(result["response"]["submittedFatalNegative"])
                         self.assertIn("武器后坐力", result["response"]["recommendedNegative"])
@@ -240,14 +248,11 @@ class Phase3bAnalyzeMatrixTests(unittest.TestCase):
             with self.subTest(case=entry["id"]):
                 self.assertEqual(result["status"], 200, result["response"])
                 expected = app.trait_matrix_payload(entry["body"])
-                if entry["id"] == "glaive-throw":
-                    # 直击与召回各读其伤害组成，物理词条收益、搜索槽序和容量随之变化。
-                    expected = glaive_component_response("matrix-glaive-throw", expected)
                 if entry["id"] == "null-exilus":
                     # 冻结 Python 参考在宿主死亡时结束毒气，独立 Rust 继续结算原地气云。
                     gas = next(row for row in expected["matrix"]["positive"] if row["code"] == "GA")
                     self.assertEqual((gas["pct_21"], gas["pct_31"]), (24.84, 16.6))
-                    gas.update(pct_21=28.71, pct_31=19.36)
+                expected = standalone_response("matrix-" + entry["id"], expected)
                 self.assert_same(MATRIX, expected, result["response"])
         all_rolls = results[0]["response"]
         self.assertTrue(any(row["weakpoint"] for row in all_rolls["matrix"]["positive"]))
@@ -312,32 +317,3 @@ class Phase3bAnalyzeMatrixTests(unittest.TestCase):
 
 def golden():
     return json.loads(GOLDEN.read_text(encoding="utf-8"))["cases"]
-
-
-def standalone_golden_response(entry):
-    """在冻结发行回执之上校验独立 Rust 本期已确认的评分变化。"""
-    expected = entry["expected"]["response"]
-    if entry["path"] == "/api/simulate":
-        return standalone_simulate_response(entry)
-    if entry["path"] in {"/api/health", ANALYZE}:
-        expected = copy.deepcopy(expected)
-        expected["engineFingerprint"] = FINGERPRINT
-        if entry["path"] == ANALYZE:
-            # 服务端安全预算对省略 _searchBudgetSeconds 的 ultra 请求强制 35s 默认上限。
-            expected["searchStatus"]["work"]["budgetSeconds"] = 35.0
-            expected["searchWork"]["budgetSeconds"] = 35.0
-    if entry["id"] == "build-burston-auto-tie":
-        expected = copy.deepcopy(expected)
-        # 伯斯顿 2-1 末连发基础多重已建模，不再输出未建模提示。
-        expected["unsupported"] = [
-            note for note in expected.get("unsupported", []) if not note.startswith("incarnon-2-1-")
-        ]
-        return standalone_slam_response(entry, expected)
-    if entry["id"] != "analyze-burston-riven":
-        return standalone_slam_response(entry, expected)
-    expected = copy.deepcopy(expected)
-    expected["modelStatus"] = "modeled"
-    expected["unsupported"] = [
-        note for note in expected.get("unsupported", []) if not note.startswith("incarnon-2-1-")
-    ]
-    return expected

@@ -1,14 +1,16 @@
 """通过真实发布进程验证 Phase 0 黄金夹具。"""
 
-import errno
+import hashlib
 import http.client
+import json
 import os
 import socket
 from threading import Thread
 import unittest
 from unittest.mock import patch
 
-from tools.phase0_benchmark_and_record import verify_golden
+from tools.phase0_benchmark_and_record import GOLDEN, request_json, stable_response, verify_golden
+from tests.release_baseline import BUILD, PYTHON_FINGERPRINT
 
 
 def verify_over_socketpair():
@@ -30,19 +32,32 @@ def verify_over_socketpair():
 
             Thread(target=handle, daemon=True).start()
 
-    with launch.app._disable_analysis_statics_persistence(), patch.object(http.client, "HTTPConnection", Connection):
-        return verify_golden("http://localhost")
+    # Exercise the legacy HTTP adapter against the current Python cache identity.
+    with (
+        launch.app._disable_analysis_statics_persistence(),
+        patch.object(http.client, "HTTPConnection", Connection),
+        patch.object(launch, "BUILD", BUILD),
+        patch.object(launch, "FINGERPRINT", PYTHON_FINGERPRINT),
+    ):
+        for case in json.loads(GOLDEN.read_bytes())["cases"]:
+            status, body = request_json("http://localhost", case)
+            payload = json.dumps(stable_response(case["path"], body), sort_keys=True, allow_nan=False)
+            yield case["id"], status, hashlib.sha256(payload.encode()).hexdigest()
 
 
 class Phase0GoldenTests(unittest.TestCase):
+    def test_python_reference_over_socketpair(self):
+        hashes = json.loads(GOLDEN.with_name("python_http_sha256.json").read_bytes())
+        results = list(verify_over_socketpair())
+        self.assertEqual(len(results), len(hashes))
+        self.assertEqual({name for name, _, _ in results}, set(hashes))
+        for name, status, digest in results:
+            with self.subTest(case=name):
+                self.assertEqual(status, 200)
+                self.assertEqual(digest, hashes[name])
+
     def test_phase0_golden_over_http(self):
-        try:
-            failures = verify_golden()
-        except RuntimeError as error:
-            cause = error.__cause__
-            if not isinstance(cause, OSError) or cause.errno not in (errno.EACCES, errno.EPERM, errno.EAFNOSUPPORT):
-                raise
-            failures = verify_over_socketpair()
+        failures = verify_golden()
         self.assertFalse(failures, "\n".join(failures))
 
 

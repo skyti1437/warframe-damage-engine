@@ -16,6 +16,7 @@ import time
 import tomllib
 import unittest
 
+from tests.release_baseline import BUILD, FINGERPRINT, standalone_response
 from tools.phase0_benchmark_and_record import catalog_summary, differences
 
 
@@ -24,8 +25,6 @@ CRATE = ROOT / "rust" / "wfcore-server"
 SERVER = ROOT / "rust" / "target" / "release" / ("wfcore-server.exe" if os.name == "nt" else "wfcore-server")
 GOLDEN = ROOT / "tests" / "golden" / "phase0_golden.json"
 HOST = "127.0.0.1"
-BUILD = "2026.08.13.13.24"
-FINGERPRINT = "0f47133f4bf39278"
 CONTENT_TYPE = "application/json; charset=utf-8"
 TIMEOUT = 15
 
@@ -192,7 +191,8 @@ class Phase2aServerTests(unittest.TestCase):
         import app
 
         # 比较 Python 通过 HTTP 序列化后的形状，例如元组会转为 JSON 数组。
-        self.assertIsNone(first_exact_difference(json.loads(json.dumps(app.CATALOG)), catalog))
+        reference = standalone_response("catalog", json.loads(json.dumps(app.CATALOG)))
+        self.assertIsNone(first_exact_difference(reference, catalog))
 
     def catalog_from_cli(self):
         # 在管道首次可读时取 RSS，完整读完后再比对 JSON。

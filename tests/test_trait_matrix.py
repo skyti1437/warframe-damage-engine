@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("WF_ENGINE_WORKERS", "1")
 
 import app
+from tests.release_baseline import BUILD, PYTHON_FINGERPRINT
 from wfarsenal import native_replay, search_session, trait_matrix
 
 
@@ -210,8 +211,8 @@ class TraitMatrixTests(unittest.TestCase):
     def test_release_identity(self):
         if not native_replay.ENABLED:
             self.skipTest("the published identity requires the native extension")
-        self.assertEqual(app.EXPORTS["buildLabel"], "2026.08.13.13.24")
-        self.assertEqual(app.ANALYSIS_STATICS_RUNTIME_INPUTS, "535ed49f5a51149d")
+        self.assertEqual(app.EXPORTS["buildLabel"], BUILD)
+        self.assertEqual(app.ANALYSIS_STATICS_RUNTIME_INPUTS, PYTHON_FINGERPRINT)
 
 
 class SearchBudgetTests(unittest.TestCase):
